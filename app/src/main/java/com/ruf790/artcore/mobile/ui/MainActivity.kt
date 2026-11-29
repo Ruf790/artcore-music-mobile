@@ -335,7 +335,7 @@ class MainActivity : ComponentActivity() {
         val openMenu: () -> Unit = { scope.launch { drawer.open() } }
         val close: (() -> Unit) -> Unit = { f -> scope.launch { drawer.close() }; f() }
         val pl = allLists.firstOrNull { it.id == tab }
-        val more = if (isVirtual(tab)) listOfNotNull(
+        val more: List<Pair<String, () -> Unit>> = if (isVirtual(tab)) listOfNotNull(
             if (tab != FAVORITES && stats.plays.isNotEmpty()) stringResource(R.string.clear_history) to { lib.clearHistory() } else null,
             if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.m3u_export) to {
                 exportPlaylist = tab
@@ -345,7 +345,7 @@ class MainActivity : ComponentActivity() {
             stringResource(R.string.group_by) to { groupByOpen = true },
             if (pl != null && pl.folders.isNotEmpty()) stringResource(R.string.rescan) to { lib.rescan(tab) } else null,
             if (pl != null) stringResource(R.string.playlist_info) to { playlistInfo = true } else null,
-            if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.find_moved) to {
+            if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.find_moved) to fun() {
                 scope.launch {
                     val (found, missing) = lib.findMoved(tab)
                     info.value = if (found == 0 && missing == 0) getString(R.string.find_moved_none)
