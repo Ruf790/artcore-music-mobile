@@ -158,18 +158,29 @@ private fun NowPlayingBody(
                         .padding(horizontal = 8.dp, vertical = 6.dp))
                 RoundButton(R.drawable.ic_bookmark, stringResource(R.string.add_bookmark), 36.dp, Color.Transparent,
                     p.text2, 20.dp) { actions.addBookmark() }
+                if (t != null) {
+                    val fav = t.id in model.stats.favorites
+                    RoundButton(if (fav) R.drawable.ic_star else R.drawable.ic_star_border,
+                        stringResource(if (fav) R.string.unfavorite else R.string.favorite), 36.dp, Color.Transparent,
+                        if (fav) p.red else p.text2, 22.dp) { actions.toggleFavorite(t) }
+                }
             }
             Spacer(Modifier.height(2.dp))
 
             var drag by remember { mutableStateOf<Float?>(null) }
             val dur = st.duration
             val shown = drag ?: if (dur > 0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
-            SeekBar(
-                fraction = shown,
-                enabled = t != null && dur > 0,
-                onDrag = { drag = it },
-                onSeek = { actions.seek(it * dur); drag = null },
-            )
+            val bars = model.wave?.takeIf { w -> t != null && w.first == t.id }?.second
+            if (bars != null) {
+                WaveBar(bars, shown, t != null && dur > 0, onDrag = { drag = it }, onSeek = { actions.seek(it * dur); drag = null })
+            } else {
+                SeekBar(
+                    fraction = shown,
+                    enabled = t != null && dur > 0,
+                    onDrag = { drag = it },
+                    onSeek = { actions.seek(it * dur); drag = null },
+                )
+            }
             Row(Modifier.fillMaxWidth()) {
                 Text(fmtTime(drag?.let { it * dur } ?: pos), color = p.text2, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))

@@ -52,6 +52,11 @@ class Store(context: Context) {
         get() = sp.getBoolean("fades", true)
         set(v) = put("fades", v)
 
+    /** The seek bar as the track's waveform. */
+    var waveform: Boolean
+        get() = sp.getBoolean("waveform", true)
+        set(v) = put("waveform", v)
+
     var speed: Float
         get() = sp.getFloat("speed", 1f)
         set(v) = sp.edit().putFloat("speed", v).apply()

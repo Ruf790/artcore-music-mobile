@@ -6,7 +6,13 @@ import android.net.Uri
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Codec
 import com.ruf790.artcore.mobile.logic.Playlist
+import com.ruf790.artcore.mobile.logic.FAVORITES
+import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.RECENT
 import com.ruf790.artcore.mobile.logic.SortKey
+import com.ruf790.artcore.mobile.logic.Stats
+import com.ruf790.artcore.mobile.logic.isVirtual
+import com.ruf790.artcore.mobile.logic.virtualTracks
 import com.ruf790.artcore.mobile.logic.Track
 import com.ruf790.artcore.mobile.logic.exportM3u
 import com.ruf790.artcore.mobile.logic.matchM3u
@@ -37,6 +43,37 @@ class Library(private val ctx: Context) {
 
     private val _playlists = MutableStateFlow(load())
     val playlists: StateFlow<List<Playlist>> = _playlists
+    private val statsFile = File(ctx.filesDir, "stats.json")
+    private val _stats = MutableStateFlow(try { Stats.decode(if (statsFile.exists()) statsFile.readText() else null) } catch (e: Exception) { Stats() })
+    /** ★ Favourites and the play counts. */
+    val stats: StateFlow<Stats> = _stats
+
+    private fun setStats(st: Stats) {
+        _stats.value = st
+        val json = st.encode()
+        scope.launch(Dispatchers.IO) {
+            synchronized(statsFile) {
+                val tmp = File(statsFile.path + ".tmp")
+                tmp.writeText(json)
+                tmp.renameTo(statsFile)
+            }
+        }
+    }
+
+    fun toggleFavorite(id: Long) = setStats(_stats.value.toggleFavorite(id))
+    fun played(id: Long) = setStats(_stats.value.played(id, System.currentTimeMillis()))
+    fun clearHistory() = setStats(_stats.value.clearHistory())
+
+    /** The ★ / recent / most played lists, made from the stats and every playlist. */
+    fun virtual(id: Int, stats: Stats = _stats.value, lists: List<Playlist> = _playlists.value): Playlist {
+        val name = ctx.getString(when (id) {
+            FAVORITES -> R.string.favorites
+            RECENT -> R.string.recent
+            else -> R.string.most_played
+        })
+        return Playlist(id, name, virtualTracks(id, stats, lists.flatMap { it.tracks }.distinctBy { it.id }))
+    }
+
     private val _scan = MutableStateFlow<Scan?>(null)
     val scan: StateFlow<Scan?> = _scan
 
@@ -65,7 +102,7 @@ class Library(private val ctx: Context) {
         save()
     }
 
-    fun playlist(id: Int): Playlist? = _playlists.value.firstOrNull { it.id == id }
+    fun playlist(id: Int): Playlist? = if (isVirtual(id)) virtual(id) else _playlists.value.firstOrNull { it.id == id }
 
     fun create(name: String): Int {
         val id = (_playlists.value.maxOfOrNull { it.id } ?: -1) + 1
@@ -82,7 +119,15 @@ class Library(private val ctx: Context) {
 
     fun clear(id: Int) = update { l -> l.map { if (it.id == id) it.copy(tracks = emptyList(), folders = emptyList()) else it } }
 
-    fun remove(id: Int, trackId: Long) = update { l ->
+    fun remove(id: Int, trackId: Long) {
+        when (id) {
+            FAVORITES -> if (trackId in _stats.value.favorites) toggleFavorite(trackId)
+            RECENT, MOST_PLAYED -> setStats(_stats.value.forget(trackId))
+            else -> removeFromPlaylist(id, trackId)
+        }
+    }
+
+    private fun removeFromPlaylist(id: Int, trackId: Long) = update { l ->
         l.map { if (it.id == id) it.copy(tracks = it.tracks.filter { t -> t.id != trackId }) else it }
     }
 

@@ -17,6 +17,8 @@ import com.ruf790.artcore.mobile.lib.Library
 import com.ruf790.artcore.mobile.lib.Store
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EQ_BANDS
+import com.ruf790.artcore.mobile.logic.countsAsPlayed
+import com.ruf790.artcore.mobile.logic.waveSlice
 import com.ruf790.artcore.mobile.logic.FADE_SHORT
 import com.ruf790.artcore.mobile.logic.EqSettings
 import com.ruf790.artcore.mobile.logic.PlayerState
@@ -44,6 +46,9 @@ import org.videolan.libvlc.interfaces.IMedia
  * repeat, "play next", the equalizer, the sleep timer, bookmarks, audio focus and where the music was left.
  * Everything runs on the main thread.
  */
+/** The bars of the waveform seek bar. */
+const val WAVE_BARS = 160
+
 class Engine(private val ctx: Context, private val store: Store, private val library: Library) {
 
     private val main = Handler(Looper.getMainLooper())
@@ -55,6 +60,33 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     val eq: StateFlow<EqSettings> = _eq
     private val _bookmarks = MutableStateFlow(store.bookmarks)
     val bookmarks: StateFlow<List<Bookmark>> = _bookmarks
+
+    /** The waveform of the playing track: (track id, bars 0…1); null — none (yet). */
+    private val _wave = MutableStateFlow<Pair<Long, FloatArray>?>(null)
+    val wave: StateFlow<Pair<Long, FloatArray>?> = _wave
+    private val waveform = Waveform(ctx)
+    private var waveJob: kotlinx.coroutines.Job? = null
+    private var counted = false
+
+    /** The bars of [t] from the file's peaks (built once per file, in the background). */
+    private fun loadWave(t: Track) {
+        waveJob?.cancel()
+        if (_wave.value?.first != t.id) _wave.value = null
+        if (!store.waveform) {
+            _wave.value = null
+            return
+        }
+        waveJob = scope.launch {
+            val fw = kotlinx.coroutines.withContext(Dispatchers.IO) { waveform.build(t.uri) } ?: return@launch
+            if (_state.value.track?.id == t.id) {
+                _wave.value = t.id to waveSlice(fw.peaks, fw.duration, t.start, t.end, WAVE_BARS)
+            }
+        }
+    }
+
+    fun waveSettingChanged() {
+        _state.value.track?.let { loadWave(it) } ?: run { _wave.value = null }
+    }
 
     /** Called when something starts playing (the app starts the playback service). */
     var onStarted: (() -> Unit)? = null
@@ -383,6 +415,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         _state.value = _state.value.copy(status = Status.PAUSE, playlist = pl.id, track = t, duration = t.duration,
             index = i + 1, count = tracks.size, format = formatLine(t.ext, t.size, t.duration, 0, 0))
         refreshNext()
+        loadWave(t)
     }
 
     // ---- inside ---------------------------------------------------------------------------------------------
@@ -445,6 +478,8 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             format = formatLine(t.ext, t.size, t.duration, 0, 0))
         refreshNext()
         applyVolume()
+        counted = false
+        loadWave(t)
         store.saveLast(_state.value.playlist, t.id, start)
         onStarted?.invoke()
     }
@@ -575,6 +610,11 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
                 }
             }
             if (st.status == Status.PLAY && ++n % 20 == 0) savePosition()
+            val t = st.track
+            if (st.status == Status.PLAY && t != null && !counted && countsAsPlayed(position(), st.duration)) {
+                counted = true
+                library.played(t.id)
+            }
         }
     }
 

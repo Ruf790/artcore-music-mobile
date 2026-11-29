@@ -22,6 +22,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ruf790.artcore.mobile.lib.Scan
 import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.FAVORITES
+import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.PlayStat
+import com.ruf790.artcore.mobile.logic.RECENT
+import com.ruf790.artcore.mobile.logic.Stats
+import com.ruf790.artcore.mobile.logic.virtualTracks
 import com.ruf790.artcore.mobile.logic.EqSettings
 import com.ruf790.artcore.mobile.logic.PlayerState
 import com.ruf790.artcore.mobile.logic.Playlist
@@ -104,7 +110,32 @@ class ScreenshotTest {
             sleepAt = SystemClock.elapsedRealtime() + 23 * 60_000L),
         bookmarks = listOf(Bookmark(32, "content://test/32", "Early Hardcore Mix 1995", "DJ Ruffneck", 1834.0, 1764400000000)),
         eq = if (eq) EqSettings(true, -1, 2f, listOf(8f, 6f, 3f, 0f, -2f, -1f, 2f, 5f, 7f, 8f)) else EqSettings(),
+        stats = stats,
+        wave = track.id to fakeWave(track.id),
     )
+
+    /** A made-up waveform: a kick-heavy pattern with a breakdown in the middle. */
+    private fun fakeWave(seed: Long): FloatArray {
+        val r = java.util.Random(seed)
+        return FloatArray(160) { i ->
+            val beat = if (i % 4 == 0) 1f else 0.62f
+            val breakdown = if (i in 70..92) 0.35f else 1f
+            (beat * breakdown * (0.75f + 0.25f * r.nextFloat())).coerceIn(0f, 1f)
+        }
+    }
+
+    private val stats = Stats(listOf(12L, 32L, 21L), mapOf(
+        11L to PlayStat(14, 1764400000000), 12L to PlayStat(9, 1764410000000), 32L to PlayStat(6, 1764420000000),
+        21L to PlayStat(3, 1764390000000), 23L to PlayStat(1, 1764380000000)))
+
+    private fun withVirtual(): List<Playlist> {
+        val all = playlists.flatMap { it.tracks }.distinctBy { it.id }
+        return playlists + listOf(
+            Playlist(FAVORITES, "Избранное", virtualTracks(FAVORITES, stats, all)),
+            Playlist(RECENT, "Недавно играло", virtualTracks(RECENT, stats, all)),
+            Playlist(MOST_PLAYED, "Чаще всего", virtualTracks(MOST_PLAYED, stats, all)),
+        )
+    }
 
     private fun shoot(screen: String, dark: Boolean, ru: Boolean, content: @Composable () -> Unit) {
         val name = screen + (if (dark) "_dark" else "_light") + (if (ru) "_ru" else "_en")
@@ -176,6 +207,12 @@ class ScreenshotTest {
         SpeedDialog(1.25f, {}, {})
     }
 
+    private fun mostPlayed(dark: Boolean, ru: Boolean) = shoot("most_played", dark, ru) {
+        TracksScreen(model(mutilate[0], mutilate[1], 1, "").copy(playlists = withVirtual()), covers, { 30.0 }, none, MOST_PLAYED,
+            {}, "", {}, {}, {}, {}, {}, emptyList())
+    }
+
+    @Test fun mostPlayedLightRu() = mostPlayed(false, true)
     @Test fun editorLightRu() = editor(false, true)
     @Test fun speedLightRu() = speed(false, true)
     @Test fun tracksLightRu() = tracks(false, true)
