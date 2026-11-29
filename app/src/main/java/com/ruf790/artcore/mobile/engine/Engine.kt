@@ -146,6 +146,23 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         abandonFocus()
     }
 
+    /**
+     * The playlist the music came from was deleted or cleared: stop and forget the track (the mini player goes away,
+     * nothing is restored from it at the next start).
+     */
+    fun dropPlaylist(playlist: Int) {
+        val st = _state.value
+        if (st.track == null || st.playlist != playlist) return
+        stop()
+        tracks = emptyList()
+        queue = Queue(0, st.shuffle, 0)
+        cur = -1
+        upNext.clear()
+        pendingStart = 0.0
+        _state.value = _state.value.copy(track = null, next = null, duration = 0.0, index = 0, count = 0, format = "", error = "")
+        store.saveLast(-2, 0L, 0.0)
+    }
+
     fun next() = advance(auto = false)
 
     fun prev() {
