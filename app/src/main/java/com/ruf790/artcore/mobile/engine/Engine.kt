@@ -18,6 +18,8 @@ import com.ruf790.artcore.mobile.lib.Store
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EQ_BANDS
 import com.ruf790.artcore.mobile.logic.countsAsPlayed
+import com.ruf790.artcore.mobile.logic.isPlaylistFile
+import com.ruf790.artcore.mobile.logic.streamTrack
 import com.ruf790.artcore.mobile.logic.waveSlice
 import com.ruf790.artcore.mobile.logic.FADE_SHORT
 import com.ruf790.artcore.mobile.logic.EqSettings
@@ -472,7 +474,13 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         })
     }
 
-    private fun load(t: Track, startAt: Double?) {
+    private fun load(given: Track, startAt: Double?) {
+        // a .pls / .m3u added as a file in 1.3.0: play its first station instead of the text file
+        val t = if (!given.stream && (isPlaylistFile(given.fileName) || given.ext in setOf("pls", "m3u", "m3u8"))) {
+            library.stationsOf(Uri.parse(given.uri)).firstOrNull()
+                ?.let { (url, title) -> streamTrack(url, title.ifEmpty { given.title }).copy(id = given.id) }
+                ?: given
+        } else given
         if (!requestFocus()) return
         savePosition()
         if (audioDirty && !library.busy) {

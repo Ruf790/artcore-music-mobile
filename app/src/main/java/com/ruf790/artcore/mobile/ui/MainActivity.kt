@@ -174,6 +174,12 @@ class MainActivity : ComponentActivity() {
         val uri: Uri = intent.data ?: return
         intent.action = null
         lifecycleScope.launch {
+            // a .pls / .m3u opened from a file manager: its stations play
+            if (com.ruf790.artcore.mobile.logic.isPlaylistFile(a.library.displayName(uri))) {
+                val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a.library.stationsOf(uri) }
+                if (st.isNotEmpty()) a.engine.playTracks(st.map { (u, n) -> com.ruf790.artcore.mobile.logic.streamTrack(u, n) }, 0)
+                return@launch
+            }
             val t = a.library.readFile(uri) ?: return@launch
             a.engine.playTracks(listOf(t), 0)
         }

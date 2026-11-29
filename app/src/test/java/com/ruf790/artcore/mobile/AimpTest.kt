@@ -84,6 +84,22 @@ class AimpTest {
         assertEquals(listOf("http://hc.example/live" to "Hardcore Radio", "https://x.example/y" to ""), parseRemotePlaylist(m3u))
     }
 
+    @Test fun userStations() {
+        // the user's three files: with the header, without it, lower case
+        val happy = "[playlist]\nNumberOfEntries=3\nFile1=https://www.happyhardcore.com/livestreams/p/u1/\n" +
+            "Title1=HappyHardcore.com radio - MP3 128k (Firewall friendly)\nLength1=-1\n\nFile2=https://www.happyhardcore.com/livestreams/p/u6/\n" +
+            "Title2=HappyHardcore.com radio - AAC+ 64k (Firewall friendly)\nLength2=-1\n"
+        assertEquals(2, parseRemotePlaylist(happy).size)
+        assertEquals("HappyHardcore.com radio - MP3 128k (Firewall friendly)", parseRemotePlaylist(happy)[0].second)
+        assertEquals(listOf("https://hardcorepower.beheerstream.nl/8012/stream" to ""),
+            parseRemotePlaylist("File1=https://hardcorepower.beheerstream.nl/8012/stream\n"))
+        assertEquals(listOf("http://5.39.66.128:8003/live" to "LocaFM Hard Radio"),
+            parseRemotePlaylist("[playlist]\r\nnumberofentries=1\r\nFile1=http://5.39.66.128:8003/live\r\nTitle1=LocaFM Hard Radio\r\n"))
+        assertTrue(com.ruf790.artcore.mobile.logic.isPlaylistFile("hardcorepower.PLS"))
+        assertTrue(com.ruf790.artcore.mobile.logic.isPlaylistFile("x.m3u8"))
+        assertFalse(com.ruf790.artcore.mobile.logic.isPlaylistFile("x.flac"))
+    }
+
     @Test fun keepsTechInfo() {
         val pl = listOf(Playlist(0, "x", listOf(t(1, "A", "X", "M").copy(rate = 48000, channels = 6, bitrate = 1411),
             streamTrack("http://r.example/s", "R"))))

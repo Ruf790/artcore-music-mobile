@@ -13,6 +13,9 @@ import com.ruf790.artcore.mobile.logic.RECENT
 import com.ruf790.artcore.mobile.logic.SortKey
 import com.ruf790.artcore.mobile.logic.Stats
 import com.ruf790.artcore.mobile.logic.decodeText
+import com.ruf790.artcore.mobile.logic.fileNameOf
+import com.ruf790.artcore.mobile.logic.isPlaylistFile
+import com.ruf790.artcore.mobile.logic.isUrl
 import com.ruf790.artcore.mobile.logic.isVirtual
 import com.ruf790.artcore.mobile.logic.parseRemotePlaylist
 import com.ruf790.artcore.mobile.logic.streamTrack
@@ -169,10 +172,14 @@ class Library(private val ctx: Context) {
      */
     fun importM3u(name: String, text: String): Triple<Int, Int, Int> {
         val all = _playlists.value.flatMap { it.tracks }.distinctBy { it.id }
-        val (found, missing) = matchM3u(parseM3u(text), all)
+        // stations (URLs, a .pls) become radio; the rest are matched to the files of the added folders
+        val stations = parseRemotePlaylist(text).map { (u, t) -> streamTrack(u, t) }
+        val isPls = text.lines().any { it.trim().equals("[playlist]", true) || Regex("""^File\d+=""", RegexOption.IGNORE_CASE).containsMatchIn(it.trim()) }
+        val (found, missing) = if (isPls) emptyList<Track>() to 0
+        else matchM3u(parseM3u(text).filter { !isUrl(it) }, all)
         val id = create(name.substringBeforeLast('.').ifBlank { ctx.getString(R.string.new_playlist) })
-        add(id, found)
-        return Triple(id, found.size, missing)
+        add(id, found + stations)
+        return Triple(id, found.size + stations.size, missing)
     }
 
     /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */
@@ -207,9 +214,42 @@ class Library(private val ctx: Context) {
             } catch (e: SecurityException) { }
         }
         runScan {
-            val found = uris.mapIndexedNotNull { i, u -> _scan.value = Scan("", i); scanner.scanFile(u) }
+            val found = uris.flatMapIndexed { i, u ->
+                _scan.value = Scan("", i)
+                // a .pls / .m3u picked as a file: its stations (1.3.1 — 1.3.0 added the text file as a "track")
+                if (isPlaylistFile(displayName(u))) stationsOf(u).map { (url, title) -> streamTrack(url, title) }
+                else listOfNotNull(scanner.scanFile(u))
+            }
             withContext(Dispatchers.Main) { add(id, found) }
         }
+    }
+
+    /** The name of a picked file ("hardcorepower.pls"): a content uri often has only a number in it. */
+    fun displayName(uri: Uri): String {
+        val n: String? = try {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return n ?: fileNameOf(uri.toString())
+    }
+
+    /** The stations of a local .pls / .m3u (empty — none, or it could not be read). */
+    fun stationsOf(uri: Uri): List<Pair<String, String>> = try {
+        ctx.contentResolver.openInputStream(uri)?.use { inp ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (out.size() < 512 * 1024) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            parseRemotePlaylist(decodeText(out.toByteArray()))
+        } ?: emptyList()
+    } catch (e: Exception) {
+        emptyList()
     }
 
     suspend fun readFile(uri: Uri): Track? = withContext(Dispatchers.IO) { scanner.scanFile(uri) }
