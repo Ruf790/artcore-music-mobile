@@ -217,7 +217,12 @@ class Library(private val ctx: Context) {
             val found = uris.flatMapIndexed { i, u ->
                 _scan.value = Scan("", i)
                 // a .pls / .m3u picked as a file: its stations (1.3.1 — 1.3.0 added the text file as a "track")
-                if (isPlaylistFile(displayName(u))) stationsOf(u).map { (url, title) -> streamTrack(url, title) }
+                val dn = displayName(u)
+                if (isPlaylistFile(dn)) {
+                    val st = stationsOf(u)
+                    val base = dn.substringBeforeLast('.')
+                    st.mapIndexed { n, (url, title) -> streamTrack(url, title.ifEmpty { if (st.size == 1) base else "$base ${n + 1}" }) }
+                }
                 else listOfNotNull(scanner.scanFile(u))
             }
             withContext(Dispatchers.Main) { add(id, found) }

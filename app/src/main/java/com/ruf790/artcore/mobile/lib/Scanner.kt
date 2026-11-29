@@ -10,7 +10,10 @@ import com.ruf790.artcore.mobile.logic.Track
 import com.ruf790.artcore.mobile.logic.cueTracks
 import com.ruf790.artcore.mobile.logic.decodeText
 import com.ruf790.artcore.mobile.logic.matchCueFile
+import com.ruf790.artcore.mobile.logic.isPlaylistFile
 import com.ruf790.artcore.mobile.logic.parseCue
+import com.ruf790.artcore.mobile.logic.parseRemotePlaylist
+import com.ruf790.artcore.mobile.logic.streamTrack
 import com.ruf790.artcore.mobile.logic.extOf
 import com.ruf790.artcore.mobile.logic.guessFromName
 import com.ruf790.artcore.mobile.logic.isAudio
@@ -95,6 +98,23 @@ class Scanner(private val ctx: Context) {
                     val whole = read(uri, a.name, a.size, path, cover, tree.toString())
                     out += cueTracks(sheet, cf, whole)
                     used += match
+                }
+            }
+            // radio: the stations of the .pls / .m3u / .m3u8 of the folder (only their URLs: local lists are not tracks)
+            for (pl in items.filter { isPlaylistFile(it.name) && it.size in 1..512 * 1024 }) {
+                if (cancelled()) return
+                val text = try {
+                    ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, pl.docId))
+                        ?.use { decodeText(it.readBytes()) }
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                val name = pl.name.substringBeforeLast('.')
+                val stations = parseRemotePlaylist(text)
+                stations.forEachIndexed { i, (url, title) ->
+                    // a file of one station without a title is named after the file ("hardcorepower")
+                    val t = title.ifEmpty { if (stations.size == 1) name else "$name ${i + 1}" }
+                    out += streamTrack(url, t).copy(source = tree.toString())
                 }
             }
             for (a in audio) {
