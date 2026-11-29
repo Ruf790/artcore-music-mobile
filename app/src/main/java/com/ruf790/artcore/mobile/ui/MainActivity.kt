@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
             stringResource(R.string.add_files) to { addFiles(tab) },
             if (pl != null && pl.folders.isNotEmpty()) stringResource(R.string.rescan) to { lib.rescan(tab) } else null,
             stringResource(R.string.rename_playlist) to { naming = tab to (pl?.name ?: "") },
-            stringResource(R.string.clear_playlist) to { lib.clear(tab) },
+            stringResource(R.string.clear_playlist) to { e.dropPlaylist(tab); lib.clear(tab) },
             stringResource(R.string.delete_playlist) to { deleting = tab },
         )
 
@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
         }
         deleting?.let { id ->
             ConfirmDialog(stringResource(R.string.delete_playlist_q, playlists.firstOrNull { it.id == id }?.name ?: ""),
-                stringResource(R.string.delete), onYes = { lib.delete(id); deleting = null }, onDismiss = { deleting = null })
+                stringResource(R.string.delete), onYes = { e.dropPlaylist(id); lib.delete(id); deleting = null }, onDismiss = { deleting = null })
         }
         if (addTo != null && naming == null) {
             PickPlaylistDialog(model, tab, onPick = { id -> lib.add(id, listOf(addTo!!)); addTo = null },
