@@ -1,0 +1,535 @@
+package com.ruf790.artcore.mobile.engine
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import com.ruf790.artcore.mobile.lib.Library
+import com.ruf790.artcore.mobile.lib.Store
+import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.EQ_BANDS
+import com.ruf790.artcore.mobile.logic.EqSettings
+import com.ruf790.artcore.mobile.logic.PlayerState
+import com.ruf790.artcore.mobile.logic.Queue
+import com.ruf790.artcore.mobile.logic.Status
+import com.ruf790.artcore.mobile.logic.Track
+import com.ruf790.artcore.mobile.logic.formatLine
+import com.ruf790.artcore.mobile.logic.nextRepeat
+import com.ruf790.artcore.mobile.logic.prevRestarts
+import com.ruf790.artcore.mobile.logic.remembersPosition
+import com.ruf790.artcore.mobile.logic.sleepFade
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
+
+/**
+ * The player: libVLC plays the file, this keeps the queue (the playlist the track was started from), shuffle /
+ * repeat, "play next", the equalizer, the sleep timer, bookmarks, audio focus and where the music was left.
+ * Everything runs on the main thread.
+ */
+class Engine(private val ctx: Context, private val store: Store, private val library: Library) {
+
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(PlayerState(shuffle = store.shuffle, repeat = store.repeat))
+    val state: StateFlow<PlayerState> = _state
+    private val _eq = MutableStateFlow(store.eq)
+    val eq: StateFlow<EqSettings> = _eq
+    private val _bookmarks = MutableStateFlow(store.bookmarks)
+    val bookmarks: StateFlow<List<Bookmark>> = _bookmarks
+
+    /** Called when something starts playing (the app starts the playback service). */
+    var onStarted: (() -> Unit)? = null
+
+    private var mp: MediaPlayer? = null
+    private var media: Media? = null
+    private var pfd: ParcelFileDescriptor? = null
+
+    private var tracks: List<Track> = emptyList()
+    private var queue = Queue(0, false, 0)
+    private var cur = -1                      // index in [tracks] of the playlist's current track
+    private val upNext = ArrayDeque<Track>()  // "Play next", before the playlist goes on
+    private var pendingStart = 0.0            // restored at startup: the position to start the paused track at
+    private var loaded = false                // VLC has the current track
+    private var duckedOrLost = false
+    private var volumeFactor = 1f
+
+    private var positions: MutableMap<Long, Double> = store.positions.toMutableMap()
+
+    init {
+        scope.launch { tick() }
+    }
+
+    // ---- what the screens call ------------------------------------------------------------------------------
+
+    fun position(): Double {
+        val p = mp
+        if (!loaded || p == null) return pendingStart
+        return p.getTime().coerceAtLeast(0L) / 1000.0
+    }
+
+    /** Play [trackId] of a playlist; [startAt] null — from the start (or where a long track was left). */
+    fun play(playlist: Int, trackId: Long, startAt: Double? = null) {
+        val pl = library.playlist(playlist) ?: return
+        val i = pl.tracks.indexOfFirst { it.id == trackId }
+        if (i < 0) return
+        startQueue(pl.tracks, i, playlist, startAt)
+    }
+
+    /** Files opened from another app: a queue of their own. */
+    fun playTracks(list: List<Track>, index: Int) {
+        if (list.isEmpty()) return
+        startQueue(list, index.coerceIn(0, list.size - 1), -1, null)
+    }
+
+    private fun startQueue(list: List<Track>, index: Int, playlist: Int, startAt: Double?) {
+        tracks = list
+        queue = Queue(list.size, _state.value.shuffle, index)
+        upNext.clear()
+        cur = index
+        _state.value = _state.value.copy(playlist = playlist)
+        load(list[index], startAt)
+    }
+
+    fun playPause() {
+        val st = _state.value
+        when {
+            st.track == null -> {
+                val pl = library.playlist(store.tab) ?: library.playlists.value.firstOrNull() ?: return
+                if (pl.tracks.isNotEmpty()) play(pl.id, pl.tracks.first().id)
+            }
+            !loaded -> load(st.track!!, pendingStart)
+            st.status == Status.PLAY -> pause()
+            else -> resume()
+        }
+    }
+
+    fun pause() {
+        val p = mp ?: return
+        if (_state.value.status != Status.PLAY) return
+        p.pause()
+        set(Status.PAUSE)
+        savePosition()
+    }
+
+    private fun resume() {
+        val p = mp ?: return
+        if (!requestFocus()) return
+        p.play()
+        set(Status.PLAY)
+        onStarted?.invoke()
+    }
+
+    fun stop() {
+        savePosition()
+        mp?.stop()
+        loaded = false
+        pendingStart = 0.0
+        set(Status.STOP)
+        abandonFocus()
+    }
+
+    fun next() = advance(auto = false)
+
+    fun prev() {
+        if (_state.value.track == null) return
+        if (prevRestarts(position())) {
+            seek(0.0)
+            return
+        }
+        val i = queue.prev(cur, _state.value.repeat) ?: return
+        cur = i
+        load(tracks[i], 0.0)
+    }
+
+    fun seek(sec: Double) {
+        val p = mp
+        if (!loaded || p == null) {
+            pendingStart = sec.coerceAtLeast(0.0)
+            emitTime()
+            return
+        }
+        p.setTime((sec * 1000).toLong().coerceAtLeast(0L))
+        emitTime()
+    }
+
+    fun toggleShuffle() {
+        val on = !_state.value.shuffle
+        store.shuffle = on
+        queue.setShuffle(on, cur.coerceAtLeast(0))
+        _state.value = _state.value.copy(shuffle = on)
+        refreshNext()
+    }
+
+    fun cycleRepeat() {
+        val r = nextRepeat(_state.value.repeat)
+        store.repeat = r
+        _state.value = _state.value.copy(repeat = r)
+        refreshNext()
+    }
+
+    fun playNext(t: Track) {
+        upNext.addFirst(t)
+        if (_state.value.track == null) advance(false) else refreshNext()
+    }
+
+    // ---- sleep timer ---------------------------------------------------------------------------------------
+
+    fun sleepIn(minutes: Int) {
+        _state.value = _state.value.copy(sleepAt = SystemClock.elapsedRealtime() + minutes * 60_000L, sleepEndOfTrack = false)
+    }
+
+    fun sleepAtEndOfTrack() {
+        _state.value = _state.value.copy(sleepAt = 0, sleepEndOfTrack = true)
+    }
+
+    fun cancelSleep() {
+        _state.value = _state.value.copy(sleepAt = 0, sleepEndOfTrack = false)
+        volumeFactor = 1f
+        applyVolume()
+    }
+
+    // ---- equalizer ------------------------------------------------------------------------------------------
+
+    fun presetNames(): List<String> = try {
+        (0 until MediaPlayer.Equalizer.getPresetCount()).map { MediaPlayer.Equalizer.getPresetName(it) }
+    } catch (e: Throwable) {
+        emptyList()
+    }
+
+    /** The values of preset [i] (VLC's own presets: Flat, Classical, Club, Dance, Full bass, … Techno). */
+    fun preset(i: Int): EqSettings = try {
+        val e = MediaPlayer.Equalizer.createFromPreset(i)
+        EqSettings(true, i, e.getPreAmp(), (0 until EQ_BANDS).map { e.getAmp(it) })
+    } catch (e: Throwable) {
+        EqSettings(true, i)
+    }
+
+    fun setEq(s: EqSettings) {
+        _eq.value = s
+        store.eq = s
+        applyEq()
+    }
+
+    private fun applyEq() {
+        val p = mp ?: return
+        val s = _eq.value
+        try {
+            if (!s.enabled) {
+                p.setEqualizer(null)
+            } else {
+                val e = MediaPlayer.Equalizer.create()
+                e.setPreAmp(s.preamp)
+                s.bands.forEachIndexed { i, v -> e.setAmp(i, v) }
+                p.setEqualizer(e)
+            }
+        } catch (e: Throwable) {
+            // an old libVLC without the band: ignored
+        }
+    }
+
+    // ---- bookmarks ------------------------------------------------------------------------------------------
+
+    fun addBookmark() {
+        val t = _state.value.track ?: return
+        val b = Bookmark(t.id, t.uri, t.title, t.artist, position(), System.currentTimeMillis())
+        _bookmarks.value = listOf(b) + _bookmarks.value
+        store.bookmarks = _bookmarks.value
+    }
+
+    fun deleteBookmark(b: Bookmark) {
+        _bookmarks.value = _bookmarks.value - b
+        store.bookmarks = _bookmarks.value
+    }
+
+    fun playBookmark(b: Bookmark) {
+        val pl = library.playlists.value.firstOrNull { p -> p.tracks.any { it.id == b.trackId } }
+        if (pl != null) {
+            play(pl.id, b.trackId, b.pos)
+        } else {
+            val t = Track(b.trackId, b.uri, b.title, b.artist)
+            startQueue(listOf(t), 0, -1, b.pos)
+        }
+    }
+
+    // ---- startup --------------------------------------------------------------------------------------------
+
+    /** The last track, paused at its position (VLC is not loaded until ⏯). */
+    fun restore() {
+        if (!store.resume || _state.value.track != null) return
+        val pl = library.playlist(store.lastPlaylist) ?: return
+        val i = pl.tracks.indexOfFirst { it.id == store.lastId }
+        if (i < 0) return
+        tracks = pl.tracks
+        queue = Queue(tracks.size, _state.value.shuffle, i)
+        cur = i
+        pendingStart = store.lastPos
+        val t = tracks[i]
+        _state.value = _state.value.copy(status = Status.PAUSE, playlist = pl.id, track = t, duration = t.duration,
+            index = i + 1, count = tracks.size, format = formatLine(t.ext, t.size, t.duration, 0, 0))
+        refreshNext()
+    }
+
+    // ---- inside ---------------------------------------------------------------------------------------------
+
+    private fun player(): MediaPlayer = mp ?: MediaPlayer(Vlc.get(ctx)).also { p ->
+        mp = p
+        p.setEventListener(object : MediaPlayer.EventListener {
+            override fun onEvent(event: MediaPlayer.Event) = onVlc(event)
+        })
+    }
+
+    private fun load(t: Track, startAt: Double?) {
+        if (!requestFocus()) return
+        savePosition()
+        val p = player()
+        val m = try {
+            val fd = ctx.contentResolver.openFileDescriptor(Uri.parse(t.uri), "r")
+                ?: throw IllegalStateException("no file")
+            val old = pfd
+            pfd = fd
+            val nm = Media(Vlc.get(ctx), fd.fileDescriptor)
+            main.postDelayed({ try { old?.close() } catch (e: Exception) { } }, 2000)
+            nm
+        } catch (e: Exception) {
+            onError(t)
+            return
+        }
+        p.setMedia(m)
+        media?.release()
+        media = m
+        applyEq()
+        p.play()
+        loaded = true
+        val start = startAt ?: if (remembersPosition(t.duration)) positions[t.id] ?: 0.0 else 0.0
+        pendingStart = 0.0
+        if (start > 1.0) main.postDelayed({ if (_state.value.track?.id == t.id) p.setTime((start * 1000).toLong()) }, 250)
+        val idx = tracks.indexOfFirst { it.id == t.id }
+        _state.value = _state.value.copy(status = Status.PLAY, track = t, duration = t.duration,
+            index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "",
+            format = formatLine(t.ext, t.size, t.duration, 0, 0))
+        refreshNext()
+        applyVolume()
+        store.saveLast(_state.value.playlist, t.id, start)
+        onStarted?.invoke()
+    }
+
+    private fun onError(t: Track) {
+        _state.value = _state.value.copy(error = t.title)
+        // a file that is gone: the next one, unless every one fails (the end of the queue stops it)
+        main.postDelayed({ if (_state.value.track?.id == t.id || _state.value.track == null) advance(auto = true, skipping = true) }, 600)
+    }
+
+    private var skipped = 0
+
+    private fun advance(auto: Boolean, skipping: Boolean = false) {
+        if (skipping) skipped++ else skipped = 0
+        if (skipped > 20) {
+            stop()
+            return
+        }
+        if (upNext.isNotEmpty()) {
+            load(upNext.removeFirst(), 0.0)
+            return
+        }
+        if (tracks.isEmpty()) return
+        val i = queue.next(cur.coerceAtLeast(0), _state.value.repeat, auto)
+        if (i == null) {
+            stop()
+            if (cur in tracks.indices) {
+                _state.value = _state.value.copy(track = tracks[cur])
+            }
+            return
+        }
+        cur = i
+        load(tracks[i], 0.0)
+    }
+
+    private fun onVlc(e: MediaPlayer.Event) {
+        when (e.type) {
+            MediaPlayer.Event.EndReached -> main.post {
+                remember(0.0)
+                if (_state.value.sleepEndOfTrack) {
+                    cancelSleep()
+                    stop()
+                } else {
+                    advance(auto = true)
+                }
+            }
+            MediaPlayer.Event.EncounteredError -> main.post { _state.value.track?.let { onError(it) } }
+            MediaPlayer.Event.LengthChanged -> {
+                val d = e.getLengthChanged() / 1000.0
+                if (d > 0 && kotlin.math.abs(d - _state.value.duration) > 0.5) _state.value = _state.value.copy(duration = d)
+            }
+            MediaPlayer.Event.Playing -> {
+                skipped = 0
+                readFormat()
+            }
+            else -> {}
+        }
+    }
+
+    /** The sample rate and the channels VLC found ("FLAC · 96 kHz · 5.1"). */
+    private fun readFormat() {
+        val m = media ?: return
+        val t = _state.value.track ?: return
+        try {
+            for (i in 0 until m.getTrackCount()) {
+                val tr = m.getTrack(i)
+                if (tr is IMedia.AudioTrack) {
+                    _state.value = _state.value.copy(format = formatLine(t.ext, t.size, _state.value.duration, tr.rate, tr.channels))
+                    return
+                }
+            }
+        } catch (e: Throwable) {
+        }
+    }
+
+    private fun set(s: Status) {
+        _state.value = _state.value.copy(status = s)
+    }
+
+    private fun refreshNext() {
+        val st = _state.value
+        val n = upNext.firstOrNull() ?: queue.peek(cur, st.repeat)?.let { tracks.getOrNull(it) }
+        _state.value = st.copy(next = n)
+    }
+
+    private fun emitTime() {
+        // the position is polled by the screens; the lock screen needs a new state
+        savePosition()
+        _state.value = _state.value.copy(seeked = SystemClock.elapsedRealtime())
+    }
+
+    private fun remember(pos: Double) {
+        val t = _state.value.track ?: return
+        if (!remembersPosition(_state.value.duration.coerceAtLeast(t.duration))) return
+        if (pos < 5.0) positions.remove(t.id) else {
+            positions.remove(t.id)
+            positions[t.id] = pos                // re-inserted: the newest last
+        }
+        store.positions = positions
+    }
+
+    private fun savePosition() {
+        val t = _state.value.track ?: return
+        val pos = position()
+        store.saveLast(_state.value.playlist, t.id, pos)
+        remember(pos)
+    }
+
+    /** Twice a second: the sleep timer and its fade; every 10 s the position is saved. */
+    private suspend fun tick() {
+        var n = 0
+        while (true) {
+            delay(500)
+            val st = _state.value
+            if (st.sleepAt > 0) {
+                val left = st.sleepAt - SystemClock.elapsedRealtime()
+                if (left <= 0) {
+                    pause()
+                    cancelSleep()
+                } else {
+                    val f = sleepFade(left)
+                    if (f != volumeFactor) {
+                        volumeFactor = f
+                        applyVolume()
+                    }
+                }
+            }
+            if (st.status == Status.PLAY && ++n % 20 == 0) savePosition()
+        }
+    }
+
+    private fun applyVolume() {
+        try {
+            mp?.setVolume((100 * volumeFactor).toInt().coerceIn(0, 100))
+        } catch (e: Throwable) {
+        }
+    }
+
+    // ---- audio focus, headphones unplugged -------------------------------------------------------------------
+
+    private val am = ctx.getSystemService(AudioManager::class.java)
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                duckedOrLost = false
+                pause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (_state.value.status == Status.PLAY) {
+                    duckedOrLost = true
+                    pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (duckedOrLost && _state.value.status == Status.PAUSE) resume()
+                duckedOrLost = false
+            }
+        }
+    }
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+        .setOnAudioFocusChangeListener(focusListener, main)
+        .build()
+    private var hasFocus = false
+
+    private fun requestFocus(): Boolean {
+        if (hasFocus) return true
+        hasFocus = am.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasFocus) registerNoisy()
+        return hasFocus
+    }
+
+    private fun abandonFocus() {
+        if (!hasFocus) return
+        am.abandonAudioFocusRequest(focusRequest)
+        hasFocus = false
+        unregisterNoisy()
+    }
+
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && store.pauseOnUnplug) pause()
+        }
+    }
+    private var noisyOn = false
+
+    private fun registerNoisy() {
+        if (noisyOn) return
+        ContextCompat.registerReceiver(ctx, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        noisyOn = true
+    }
+
+    private fun unregisterNoisy() {
+        if (!noisyOn) return
+        try { ctx.unregisterReceiver(noisy) } catch (e: Exception) { }
+        noisyOn = false
+    }
+
+    /** Exit from the menu: everything off. */
+    fun shutdown() {
+        stop()
+        cancelSleep()
+    }
+}

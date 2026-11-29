@@ -1,0 +1,299 @@
+package com.ruf790.artcore.mobile.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ruf790.artcore.mobile.BuildConfig
+import com.ruf790.artcore.mobile.R
+import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.fmtTime
+import java.text.DateFormat
+import java.util.Date
+
+/** ☰: the playlists, adding music, the equalizer, the sleep timer, bookmarks, settings, exit. */
+@Composable
+fun DrawerMenu(
+    model: UiModel, tab: Int, onPlaylist: (Int) -> Unit, onNewPlaylist: () -> Unit, onAddFolder: () -> Unit,
+    onAddFiles: () -> Unit, onEq: () -> Unit, onSleep: () -> Unit, onBookmarks: () -> Unit, onSettings: () -> Unit,
+    onAbout: () -> Unit, onExit: () -> Unit,
+) {
+    val p = LocalPalette.current
+    ModalDrawerSheet(drawerContainerColor = p.bg) {
+        Column(Modifier.fillMaxWidth().background(p.red).padding(start = 20.dp, end = 20.dp, top = 36.dp, bottom = 18.dp)) {
+            Icon(painterResource(R.drawable.ic_notes), null, tint = Color.White, modifier = Modifier.size(36.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(stringResource(R.string.app_name), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            val n = model.playlists.sumOf { it.tracks.size }
+            Text(pluralStringResource(R.plurals.tracks_n, n, n), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+        }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Section(stringResource(R.string.playlists))
+            model.playlists.forEach { pl ->
+                MenuRow(R.drawable.ic_queue, pl.name, pl.tracks.size.toString(), selected = pl.id == tab) { onPlaylist(pl.id) }
+            }
+            MenuRow(R.drawable.ic_playlist_add, stringResource(R.string.new_playlist), "") { onNewPlaylist() }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
+            MenuRow(R.drawable.ic_folder, stringResource(R.string.add_folder), "") { onAddFolder() }
+            MenuRow(R.drawable.ic_add, stringResource(R.string.add_files), "") { onAddFiles() }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
+            MenuRow(R.drawable.ic_eq, stringResource(R.string.equalizer), if (model.eq.enabled) stringResource(R.string.on) else "") { onEq() }
+            MenuRow(R.drawable.ic_timer, stringResource(R.string.sleep_timer),
+                if (model.state.sleepAt > 0 || model.state.sleepEndOfTrack) stringResource(R.string.on) else "") { onSleep() }
+            MenuRow(R.drawable.ic_bookmark, stringResource(R.string.bookmarks),
+                if (model.bookmarks.isNotEmpty()) model.bookmarks.size.toString() else "") { onBookmarks() }
+            MenuRow(R.drawable.ic_tune, stringResource(R.string.settings), "") { onSettings() }
+            MenuRow(R.drawable.ic_info, stringResource(R.string.about), "") { onAbout() }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
+            MenuRow(R.drawable.ic_close, stringResource(R.string.exit), "") { onExit() }
+        }
+    }
+}
+
+@Composable
+private fun Section(text: String) {
+    val p = LocalPalette.current
+    Text(text.uppercase(), color = p.red, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun MenuRow(icon: Int, title: String, sub: String, selected: Boolean = false, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().background(if (selected) p.playing else p.bg).clickable(onClick = onClick)
+        .padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(icon), null, tint = if (selected) p.red else p.text2, modifier = Modifier.size(22.dp))
+        Text(title, color = if (selected) p.red else p.text, fontSize = 15.sp, modifier = Modifier.padding(start = 18.dp).weight(1f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (sub.isNotEmpty()) Text(sub, color = p.text2, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+/** The bookmarks: a tap plays the track from the mark, 🗑 deletes it. */
+@Composable
+fun BookmarksScreen(list: List<Bookmark>, actions: Actions, onBack: () -> Unit) {
+    val p = LocalPalette.current
+    val df = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    Column(Modifier.fillMaxSize().background(p.bg)) {
+        StatusBarStrip()
+        RedHeader(stringResource(R.string.bookmarks), onBack, back = true)
+        if (list.isEmpty()) {
+            Text(stringResource(R.string.no_bookmarks), color = p.text2, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(32.dp))
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(list, key = { "${it.trackId}-${it.at}" }) { b ->
+                Column(Modifier.fillMaxWidth().clickable { actions.playBookmark(b); onBack() }) {
+                    Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmtTime(b.pos), color = p.red, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                            modifier = Modifier.padding(end = 14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(b.title, color = p.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(b.artist, df.format(Date(b.at))).filter { it.isNotEmpty() }.joinToString(" · "),
+                                color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        HeaderIcon(R.drawable.ic_delete, stringResource(R.string.delete), tint = p.text2) { actions.deleteBookmark(b) }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.line)
+                }
+            }
+        }
+        Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars))
+    }
+}
+
+/** The sleep timer: 15 … 120 minutes or at the end of the track; the music fades out over the last 20 s. */
+@Composable
+fun SleepDialog(active: Boolean, onMinutes: (Int) -> Unit, onEndOfTrack: () -> Unit, onCancel: () -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.sleep_timer), color = p.text) },
+        text = {
+            Column {
+                listOf(15, 30, 45, 60, 90, 120).forEach { m ->
+                    Text(stringResource(R.string.minutes_n, m), color = p.text, fontSize = 16.sp,
+                        modifier = Modifier.fillMaxWidth().clickable { onMinutes(m) }.padding(vertical = 10.dp))
+                }
+                Text(stringResource(R.string.sleep_end_of_track), color = p.text, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { onEndOfTrack() }.padding(vertical = 10.dp))
+                Text(stringResource(R.string.sleep_hint), color = p.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+        dismissButton = {
+            if (active) TextButton(onClick = onCancel) { Text(stringResource(R.string.sleep_off), color = p.red) }
+        },
+    )
+}
+
+/** A name for a new playlist / renaming one. */
+@Composable
+fun NameDialog(title: String, initial: String, onOk: (String) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(title, color = p.text) },
+        text = {
+            OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true,
+                placeholder = { Text(stringResource(R.string.playlist_name)) }, modifier = Modifier.fillMaxWidth())
+        },
+        confirmButton = { TextButton(onClick = { onOk(text) }, enabled = text.isNotBlank()) { Text(stringResource(R.string.ok), color = p.red) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
+    )
+}
+
+/** Yes / no. */
+@Composable
+fun ConfirmDialog(text: String, yes: String, onYes: () -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        text = { Text(text, color = p.text) },
+        confirmButton = { TextButton(onClick = onYes) { Text(yes, color = p.red) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
+    )
+}
+
+/** "Add to playlist": the playlists, or a new one. */
+@Composable
+fun PickPlaylistDialog(model: UiModel, except: Int, onPick: (Int) -> Unit, onNew: () -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.add_to_playlist), color = p.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                model.playlists.filter { it.id != except }.forEach { pl ->
+                    Text(pl.name, color = p.text, fontSize = 16.sp,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(pl.id) }.padding(vertical = 10.dp))
+                }
+                Text("+ " + stringResource(R.string.new_playlist), color = p.red, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { onNew() }.padding(vertical = 10.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
+    )
+}
+
+@Composable
+fun SettingsDialog(
+    dark: Boolean, language: String, coverColors: Boolean, resume: Boolean, pauseOnUnplug: Boolean,
+    onDismiss: () -> Unit, onTheme: (Boolean) -> Unit, onLanguage: (String) -> Unit, onCoverColors: (Boolean) -> Unit,
+    onResume: (Boolean) -> Unit, onPauseOnUnplug: (Boolean) -> Unit,
+) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.settings), color = p.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.theme), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Choice(stringResource(R.string.theme_light), !dark) { if (dark) onTheme(false) }
+                Choice(stringResource(R.string.theme_dark), dark) { if (!dark) onTheme(true) }
+                Toggle(stringResource(R.string.cover_colors), coverColors, onCoverColors)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.playback), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Toggle(stringResource(R.string.resume), resume, onResume)
+                Toggle(stringResource(R.string.pause_unplug), pauseOnUnplug, onPauseOnUnplug)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.language), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Choice(stringResource(R.string.lang_system), language.isEmpty()) { if (language.isNotEmpty()) onLanguage("") }
+                Choice(stringResource(R.string.lang_ru), language == "ru") { if (language != "ru") onLanguage("ru") }
+                Choice(stringResource(R.string.lang_en), language == "en") { if (language != "en") onLanguage("en") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+    )
+}
+
+@Composable
+private fun Toggle(text: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val p = LocalPalette.current
+    var v by remember(on) { mutableStateOf(on) }
+    Row(Modifier.fillMaxWidth().clickable { v = !v; onChange(v) }, verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Switch(checked = v, onCheckedChange = { v = it; onChange(it) })
+    }
+}
+
+@Composable
+private fun Choice(text: String, on: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = on, onClick = onClick, colors = RadioButtonDefaults.colors(selectedColor = p.red))
+        Text(text, color = p.text, fontSize = 15.sp)
+    }
+}
+
+@Composable
+fun AboutDialog(onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    val uri = LocalUriHandler.current
+    val repo = "https://github.com/Ruf790/artcore-music-mobile"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.about), color = p.text) },
+        text = {
+            Column {
+                Text(stringResource(R.string.app_name), color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.version_n, BuildConfig.VERSION_NAME), color = p.text2, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.about_text), color = p.text, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.about_license), color = p.text2, fontSize = 13.sp)
+                TextButton(onClick = { uri.openUri(repo) }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(stringResource(R.string.about_source), color = p.red)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+    )
+}

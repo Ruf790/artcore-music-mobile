@@ -1,0 +1,325 @@
+package com.ruf790.artcore.mobile.ui
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ruf790.artcore.mobile.R
+import com.ruf790.artcore.mobile.lib.Scan
+import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.EqSettings
+import com.ruf790.artcore.mobile.logic.PlayerState
+import com.ruf790.artcore.mobile.logic.Playlist
+import com.ruf790.artcore.mobile.logic.Track
+
+/** What the screens show (from the engine and the library, or made up in the screenshot test). */
+data class UiModel(
+    val playlists: List<Playlist> = emptyList(),
+    val state: PlayerState = PlayerState(),
+    val scan: Scan? = null,
+    val bookmarks: List<Bookmark> = emptyList(),
+    val eq: EqSettings = EqSettings(),
+)
+
+/** The buttons. */
+interface Actions {
+    fun play(playlist: Int, track: Long) {}
+    fun playPause() {}
+    fun stop() {}
+    fun next() {}
+    fun prev() {}
+    fun seek(sec: Double) {}
+    fun cycleRepeat() {}
+    fun toggleShuffle() {}
+    fun playNext(t: Track) {}
+    fun remove(playlist: Int, track: Long) {}
+    fun addTo(playlist: Int, t: Track) {}
+    fun addBookmark() {}
+    fun playBookmark(b: Bookmark) {}
+    fun deleteBookmark(b: Bookmark) {}
+    fun setEq(s: EqSettings) {}
+    fun preset(i: Int): EqSettings = EqSettings(true, i)
+    val presets: List<String> get() = emptyList()
+}
+
+/** Album pictures; null while it is not here (yet) or there is none. */
+fun interface Covers {
+    fun get(t: Track, size: Int): ImageBitmap?
+}
+
+/** The strip behind the status bar, dark red (the app draws edge to edge). */
+@Composable
+fun StatusBarStrip() {
+    Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(LocalPalette.current.statusBar))
+}
+
+@Composable
+fun HeaderIcon(@DrawableRes icon: Int, desc: String, tint: Color = Color.White, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(painterResource(icon), contentDescription = desc, tint = tint)
+    }
+}
+
+/** The red bar: ☰ (or ←), the title, the actions on the right. */
+@Composable
+fun RedHeader(title: String, onMenu: (() -> Unit)?, back: Boolean = false, actions: @Composable () -> Unit = {}) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().height(56.dp).background(p.red).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onMenu != null) {
+            if (back) HeaderIcon(R.drawable.ic_back, stringResource(R.string.back), onClick = onMenu)
+            else HeaderIcon(R.drawable.ic_menu, stringResource(R.string.menu), onClick = onMenu)
+        }
+        Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f).padding(start = if (onMenu != null) 8.dp else 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        actions()
+    }
+}
+
+/** ⋮ with its items. */
+@Composable
+fun Overflow(items: List<Pair<String, () -> Unit>>) {
+    if (items.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HeaderIcon(R.drawable.ic_more, stringResource(R.string.more)) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            items.forEach { (label, act) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { open = false; act() })
+            }
+        }
+    }
+}
+
+/** A cover, or a placeholder with a note. */
+@Composable
+fun CoverBox(image: ImageBitmap?, modifier: Modifier, corner: Dp = 6.dp, iconSize: Dp = 22.dp) {
+    val p = LocalPalette.current
+    Box(modifier.clip(RoundedCornerShape(corner)).background(if (p.dark) Color(0xFF242832) else Color(0xFFE9E9EE)),
+        contentAlignment = Alignment.Center) {
+        if (image != null) {
+            Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(painterResource(R.drawable.ic_note), contentDescription = null,
+                tint = p.text2.copy(alpha = 0.7f), modifier = Modifier.size(iconSize))
+        }
+    }
+}
+
+/** Three bouncing bars next to the playing track (still when paused). */
+@Composable
+fun Equalizer(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
+    val tr = rememberInfiniteTransition(label = "eq")
+    val bars = listOf(420, 300, 520).mapIndexed { i, ms ->
+        if (playing) {
+            tr.animateFloat(0.25f, 1f, infiniteRepeatable(tween(ms), RepeatMode.Reverse), label = "bar$i").value
+        } else {
+            listOf(0.45f, 0.8f, 0.6f)[i]
+        }
+    }
+    Row(modifier.size(16.dp, 14.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+        bars.forEach { h ->
+            Box(Modifier.width(4.dp).fillMaxHeight(h).clip(RoundedCornerShape(1.dp)).background(color))
+        }
+    }
+}
+
+/**
+ * The seek bar: a thin track, red up to the position, a red knob. Dragging moves only the knob ([onDrag]);
+ * the player seeks when the finger is lifted ([onSeek]). A tap seeks at once.
+ */
+@Composable
+fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    var width by remember { mutableFloatStateOf(1f) }
+    var dragging by remember { mutableFloatStateOf(-1f) }
+    val drag by rememberUpdatedState(onDrag)
+    val seek by rememberUpdatedState(onSeek)
+    val f = (if (dragging >= 0f) dragging else fraction).coerceIn(0f, 1f)
+    Canvas(
+        modifier.fillMaxWidth().height(28.dp)
+            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { o -> seek((o.x / width).coerceIn(0f, 1f)) }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> dragging = (o.x / width).coerceIn(0f, 1f); drag(dragging) },
+                    onDragEnd = { seek(dragging); dragging = -1f },
+                    onDragCancel = { dragging = -1f },
+                ) { change, _ ->
+                    dragging = (change.position.x / width).coerceIn(0f, 1f)
+                    drag(dragging)
+                }
+            },
+    ) {
+        val r = 7.dp.toPx()
+        val y = size.height / 2
+        val h = 4.dp.toPx()
+        val x0 = r
+        val x1 = size.width - r
+        val x = x0 + (x1 - x0) * f
+        drawRoundRect(p.line, Offset(x0, y - h / 2), Size(x1 - x0, h), CornerRadius(h / 2))
+        if (enabled || f > 0f) {
+            drawRoundRect(p.red, Offset(x0, y - h / 2), Size(x - x0, h), CornerRadius(h / 2))
+            drawCircle(p.red, if (dragging >= 0f) r * 1.25f else r, Offset(x, y))
+        }
+    }
+}
+
+/**
+ * A vertical slider for an equalizer band: [value] in −20…+20 dB, the zero line in the middle, red from zero to the
+ * knob. A double tap puts it back to 0.
+ */
+@Composable
+fun BandSlider(value: Float, enabled: Boolean, onChange: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    var height by remember { mutableFloatStateOf(1f) }
+    val color = if (enabled) p.red else p.text2.copy(alpha = 0.5f)
+    val change by rememberUpdatedState(onChange)
+    fun toValue(y: Float, pad: Float): Float {
+        val k = ((y - pad) / (height - 2 * pad)).coerceIn(0f, 1f)
+        return (20f - 40f * k).let { Math.round(it * 2) / 2f }       // 0.5 dB steps
+    }
+    Canvas(
+        modifier.width(36.dp).fillMaxHeight()
+            .onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                val pad = 10.dp.toPx()
+                detectTapGestures(onDoubleTap = { change(0f) }, onTap = { o -> change(toValue(o.y, pad)) })
+            }
+            .pointerInput(Unit) {
+                val pad = 10.dp.toPx()
+                detectVerticalDragGestures { c, _ -> change(toValue(c.position.y, pad)) }
+            },
+    ) {
+        val pad = 10.dp.toPx()
+        val w = 4.dp.toPx()
+        val cx = size.width / 2
+        val top = pad
+        val bottom = size.height - pad
+        val zero = (top + bottom) / 2
+        val y = top + (bottom - top) * ((20f - value.coerceIn(-20f, 20f)) / 40f)
+        drawRoundRect(p.line, Offset(cx - w / 2, top), Size(w, bottom - top), CornerRadius(w / 2))
+        drawLine(p.text2.copy(alpha = 0.4f), Offset(cx - 9.dp.toPx(), zero), Offset(cx + 9.dp.toPx(), zero), 1.dp.toPx())
+        drawRect(color, Offset(cx - w / 2, minOf(y, zero)), Size(w, kotlin.math.abs(zero - y)))
+        drawCircle(color, 8.dp.toPx(), Offset(cx, y))
+    }
+}
+
+/** A round button: the big red ⏯, or a plain one. */
+@Composable
+fun RoundButton(@DrawableRes icon: Int, desc: String, size: Dp, bg: Color, tint: Color, iconSize: Dp,
+                modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier.size(size).clip(RoundedCornerShape(50)).background(bg).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), contentDescription = desc, tint = tint, modifier = Modifier.size(iconSize))
+    }
+}
+
+/** The accent colour of a cover (the strongest saturated hue), dark enough for white text; null — grey / none. */
+fun coverAccent(img: ImageBitmap?): Color? =
+    try {
+        if (img == null) null else computeAccent(img)
+    } catch (e: Exception) {
+        null
+    }
+
+private fun computeAccent(img: ImageBitmap): Color? {
+    val n = 24
+    val small = Bitmap.createScaledBitmap(img.asAndroidBitmap(), n, n, true)
+    val px = IntArray(n * n)
+    small.getPixels(px, 0, n, 0, 0, n, n)
+    val w = FloatArray(12)
+    val r = FloatArray(12)
+    val g = FloatArray(12)
+    val b = FloatArray(12)
+    val hsv = FloatArray(3)
+    for (c in px) {
+        AndroidColor.colorToHSV(c, hsv)
+        if (hsv[1] < 0.25f || hsv[2] < 0.2f) continue
+        val k = (hsv[0] / 30f).toInt().coerceIn(0, 11)
+        val wt = hsv[1] * hsv[2]
+        w[k] += wt
+        r[k] += AndroidColor.red(c) * wt
+        g[k] += AndroidColor.green(c) * wt
+        b[k] += AndroidColor.blue(c) * wt
+    }
+    var best = 0
+    for (i in 1 until 12) if (w[i] > w[best]) best = i
+    if (w[best] < n * n * 0.04f) return null
+    val rgb = AndroidColor.rgb((r[best] / w[best]).toInt(), (g[best] / w[best]).toInt(), (b[best] / w[best]).toInt())
+    AndroidColor.colorToHSV(rgb, hsv)
+    hsv[1] = hsv[1].coerceAtLeast(0.55f)
+    hsv[2] = hsv[2].coerceIn(0.5f, 0.85f)
+    var out = Color(AndroidColor.HSVToColor(hsv))
+    var guard = 0
+    while (out.luminance() > 0.35f && guard < 8) {      // yellow and light green: darker, for the white text
+        hsv[2] *= 0.88f
+        out = Color(AndroidColor.HSVToColor(hsv))
+        guard++
+    }
+    return out
+}
