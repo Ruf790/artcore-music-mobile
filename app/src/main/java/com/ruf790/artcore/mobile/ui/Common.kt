@@ -66,6 +66,7 @@ import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.lib.Scan
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EqSettings
+import com.ruf790.artcore.mobile.logic.GroupBy
 import com.ruf790.artcore.mobile.logic.PlayerState
 import com.ruf790.artcore.mobile.logic.Playlist
 import com.ruf790.artcore.mobile.logic.Stats
@@ -80,6 +81,10 @@ data class UiModel(
     val eq: EqSettings = EqSettings(),
     val stats: Stats = Stats(),
     val wave: Pair<Long, FloatArray>? = null,
+    val queue: List<Track> = emptyList(),
+    val groupBy: GroupBy = GroupBy.ALBUM,
+    val collapsed: Set<String> = emptySet(),          // group keys of the shown playlist
+    val techLine: Boolean = true,
 )
 
 /** The buttons. */
@@ -101,6 +106,14 @@ interface Actions {
     fun setEq(s: EqSettings) {}
     fun preset(i: Int): EqSettings = EqSettings(true, i)
     fun toggleFavorite(t: Track) {}
+    fun playNext(list: List<Track>) {}
+    fun enqueue(list: List<Track>) {}
+    fun removeMany(playlist: Int, ids: Set<Long>) {}
+    fun playList(list: List<Track>) {}
+    fun removeFromQueue(index: Int) {}
+    fun playFromQueue(index: Int) {}
+    fun clearQueue() {}
+    fun moveInQueue(from: Int, to: Int) {}
     val presets: List<String> get() = emptyList()
 }
 

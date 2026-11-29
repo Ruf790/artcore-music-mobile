@@ -3,6 +3,7 @@ package com.ruf790.artcore.mobile.lib
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Codec
 import com.ruf790.artcore.mobile.logic.Playlist
@@ -11,7 +12,10 @@ import com.ruf790.artcore.mobile.logic.MOST_PLAYED
 import com.ruf790.artcore.mobile.logic.RECENT
 import com.ruf790.artcore.mobile.logic.SortKey
 import com.ruf790.artcore.mobile.logic.Stats
+import com.ruf790.artcore.mobile.logic.decodeText
 import com.ruf790.artcore.mobile.logic.isVirtual
+import com.ruf790.artcore.mobile.logic.parseRemotePlaylist
+import com.ruf790.artcore.mobile.logic.streamTrack
 import com.ruf790.artcore.mobile.logic.virtualTracks
 import com.ruf790.artcore.mobile.logic.Track
 import com.ruf790.artcore.mobile.logic.exportM3u
@@ -173,10 +177,16 @@ class Library(private val ctx: Context) {
 
     /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */
     fun addFolder(id: Int, tree: Uri) {
+        // read and write: write is for "Delete the file from the device"
         try {
-            ctx.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            ctx.contentResolver.takePersistableUriPermission(tree,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         } catch (e: SecurityException) {
-            // still readable for this session
+            try {
+                ctx.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e2: SecurityException) {
+                // still readable for this session
+            }
         }
         runScan {
             val found = scanner.scanTree(tree, { n, folder -> _scan.value = Scan(folder, n) })
@@ -203,6 +213,131 @@ class Library(private val ctx: Context) {
     }
 
     suspend fun readFile(uri: Uri): Track? = withContext(Dispatchers.IO) { scanner.scanFile(uri) }
+
+    // ───────────── 1.3.0 ─────────────
+
+    /** Several tracks into another playlist ("Send to playlist"). */
+    fun addTracks(id: Int, tracks: List<Track>) = add(id, tracks)
+
+    fun removeMany(id: Int, ids: Set<Long>) {
+        if (isVirtual(id)) {
+            ids.forEach { remove(id, it) }
+            return
+        }
+        update { l -> l.map { if (it.id == id) it.copy(tracks = it.tracks.filter { t -> t.id !in ids }) else it } }
+    }
+
+    /** Stations / streams by their address. */
+    fun addStreams(id: Int, list: List<Pair<String, String>>) = add(id, list.map { (u, t) -> streamTrack(u, t) })
+
+    /** A .pls / .m3u from the internet: its stations. Null — could not load it. */
+    suspend fun downloadPlaylist(url: String): List<Pair<String, String>>? = withContext(Dispatchers.IO) {
+        try {
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 10_000
+            c.readTimeout = 15_000
+            c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", "ArtCoreMusicMobile")
+            try {
+                val type = c.contentType ?: ""
+                if (type.startsWith("audio/") && !type.contains("mpegurl") && !type.contains("scpls")) {
+                    listOf(url to "")                  // the link is a stream itself
+                } else {
+                    // at most 512 KB (readNBytes is Android 13+)
+                    val bytes = c.inputStream.use { inp ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (out.size() < 512 * 1024) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                    parseRemotePlaylist(decodeText(bytes))
+                }
+            } finally {
+                c.disconnect()
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** The folders the app may read (the ones added), for the folder browser. */
+    fun roots(): List<Pair<Uri, String>> = ctx.contentResolver.persistedUriPermissions
+        .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
+        .map { p ->
+            val id = DocumentsContract.getTreeDocumentId(p.uri)
+            p.uri to id.substringAfter(':', id).ifEmpty { id }.ifEmpty { p.uri.toString() }
+        }
+        .sortedBy { it.second.lowercase() }
+
+    suspend fun list(tree: Uri, docId: String): List<FsEntry> = withContext(Dispatchers.IO) { scanner.list(tree, docId) }
+
+    /** The ticked folders and files of the folder browser into a playlist. */
+    fun addPicked(id: Int, tree: Uri, path: String, picked: List<FsEntry>) {
+        runScan {
+            val out = mutableListOf<Track>()
+            for (e in picked) {
+                if (e.dir) out += scanner.scanFrom(tree, e.docId, { n, folder -> _scan.value = Scan(folder, out.size + n) })
+                else out += scanner.scanDoc(tree, e, path)
+            }
+            withContext(Dispatchers.Main) { add(id, out) }
+        }
+    }
+
+    /**
+     * "Delete the file from the device": the file goes, and with it every track of it in every playlist.
+     * False — Android did not allow it (a folder added before 1.3.0 is readable only: add it again).
+     */
+    suspend fun deleteFile(t: Track): Boolean {
+        if (t.stream) return false
+        val ok = withContext(Dispatchers.IO) {
+            try {
+                DocumentsContract.deleteDocument(ctx.contentResolver, Uri.parse(t.uri))
+            } catch (e: Exception) {
+                false
+            }
+        }
+        if (ok) {
+            update { l -> l.map { p -> p.copy(tracks = p.tracks.filter { it.uri != t.uri }) } }
+            setStats(_stats.value.let { st -> st.copy(favorites = st.favorites - t.id, plays = st.plays - t.id) })
+        }
+        return ok
+    }
+
+    /**
+     * "Find moved files": the tracks whose file is gone are looked for by name and size in every added folder;
+     * found ones get the new place (and keep their place in the playlist). Returns (found, still missing).
+     */
+    suspend fun findMoved(id: Int): Pair<Int, Int> {
+        val p = playlist(id) ?: return 0 to 0
+        val gone = withContext(Dispatchers.IO) {
+            p.tracks.filter { t ->
+                !t.stream && try {
+                    ctx.contentResolver.openFileDescriptor(Uri.parse(t.uri), "r")?.close() == null
+                } catch (e: Exception) {
+                    true
+                }
+            }
+        }
+        if (gone.isEmpty()) return 0 to 0
+        _scan.value = Scan("", 0)
+        val fresh = withContext(Dispatchers.IO) {
+            roots().flatMap { (tree, _) -> scanner.scanTree(tree, { n, f -> _scan.value = Scan(f, n) }) }
+        }
+        _scan.value = null
+        val byKey = fresh.groupBy { it.fileName.lowercase() + "|" + it.size }
+        val repl = HashMap<Long, Track>()
+        for (t in gone) {
+            val c = byKey[t.fileName.lowercase() + "|" + t.size] ?: continue
+            val m = if (t.cue) c.firstOrNull { it.number == t.number } else c.firstOrNull { !it.cue }
+            if (m != null) repl[t.id] = m
+        }
+        update { l -> l.map { pl -> if (pl.id != id) pl else pl.copy(tracks = pl.tracks.map { repl[it.id] ?: it }) } }
+        return repl.size to gone.size - repl.size
+    }
 
     /** Read the playlist's folders again: new files are added, removed ones go, the order of the rest is kept. */
     fun rescan(id: Int) {

@@ -176,9 +176,11 @@ class PlaybackService : Service() {
         }
         val img = cover(t)
         val playing = st.status == Status.PLAY
+        val title = if (t.stream && st.onAir.isNotEmpty()) st.onAir else t.title
+        val artist = if (t.stream) t.title else t.artist
         session.setMetadata(MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, t.artist)
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, t.album)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, (st.duration * 1000).toLong())
             .apply { if (img != null) putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, img) }
@@ -186,13 +188,13 @@ class PlaybackService : Service() {
         session.setPlaybackState(PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                 PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-                PlaybackState.ACTION_SEEK_TO)
+                (if (t.stream) 0L else PlaybackState.ACTION_SEEK_TO))
             .addCustomAction(PlaybackState.CustomAction.Builder(ACTION_STOP, getString(R.string.stop), R.drawable.ic_stop).build())
             .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 (app.engine.position() * 1000).toLong(), if (playing) 1f else 0f, SystemClock.elapsedRealtime())
             .build())
         if (playing) wake?.acquire(6 * 60 * 60 * 1000L) else wake?.release()
-        val key = "${t.id}|${st.status}|${img != null}|${st.duration.toLong()}"
+        val key = "${t.id}|${st.status}|${img != null}|${st.duration.toLong()}|${st.onAir}"
         if (key == shownKey) return
         shownKey = key
         val n = build(st, img)
@@ -212,8 +214,8 @@ class PlaybackService : Service() {
         val playing = st.status == Status.PLAY
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_note)
-            .setContentTitle(t?.title ?: getString(R.string.app_name))
-            .setContentText(t?.artist ?: "")
+            .setContentTitle(if (t != null && t.stream && st.onAir.isNotEmpty()) st.onAir else t?.title ?: getString(R.string.app_name))
+            .setContentText(if (t != null && t.stream) t.title else t?.artist ?: "")
             .setSubText(t?.album ?: "")
             .setLargeIcon(img)
             .setContentIntent(openApp())

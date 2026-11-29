@@ -13,6 +13,9 @@ object Codec {
             if (t.name.isNotEmpty()) put("name", t.name)
             if (t.start > 0) put("start", t.start)
             if (t.end > 0) put("end", t.end)
+            if (t.rate > 0) put("rate", t.rate)
+            if (t.channels > 0) put("ch", t.channels)
+            if (t.bitrate > 0) put("kbps", t.bitrate)
         }
 
     fun track(o: JSONObject): Track {
@@ -23,6 +26,7 @@ object Codec {
             duration = o.optDouble("dur", 0.0).let { if (it.isNaN()) 0.0 else it }, folder = o.optString("folder"),
             ext = o.optString("ext"), size = o.optLong("size"), art = o.optString("art"), source = o.optString("src"),
             name = o.optString("name"), start = o.optDouble("start", 0.0), end = o.optDouble("end", 0.0),
+            rate = o.optInt("rate"), channels = o.optInt("ch"), bitrate = o.optInt("kbps"),
         )
     }
 

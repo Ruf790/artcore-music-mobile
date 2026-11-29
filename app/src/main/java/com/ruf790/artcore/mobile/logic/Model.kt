@@ -23,8 +23,13 @@ data class Track(
     val name: String = "",            // the file name, "01 - Mutilate.flac" (1.1.0; older entries: from the uri)
     val start: Double = 0.0,          // a track of a CUE sheet: where it starts in the file, seconds
     val end: Double = 0.0,            // … and ends (0 — the end of the file)
+    val rate: Int = 0,                // Hz (1.3.0; 0 — not known)
+    val channels: Int = 0,
+    val bitrate: Int = 0,             // kbps
 ) {
     val cue: Boolean get() = start > 0.0 || end > 0.0
+    /** An internet radio station / a stream added by its URL. */
+    val stream: Boolean get() = uri.startsWith("http://") || uri.startsWith("https://")
     val fileName: String get() = name.ifEmpty { fileNameOf(uri) }
     /** "Music/Angerfist/2008 - Mutilate/01 - Mutilate.flac" (for .m3u). */
     val path: String get() = if (folder.isEmpty()) fileName else "$folder/$fileName"
@@ -68,6 +73,7 @@ data class PlayerState(
     val error: String = "",
     val seeked: Long = 0,             // changes on every seek (the lock screen redraws its bar)
     val speed: Float = 1f,
+    val onAir: String = "",           // a stream: what it plays now ("Artist - Title" from the station)
 )
 
 data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long)
@@ -263,4 +269,118 @@ fun <T> moved(list: List<T>, from: Int, to: Int): List<T> {
     val m = list.toMutableList()
     m.add(to, m.removeAt(from))
     return m
+}
+
+/** How a playlist is grouped ("Group by"). */
+enum class GroupBy { ALBUM, FOLDER, ARTIST, NONE }
+
+/**
+ * The playlist in groups: by album (a new group when the folder or the album changes), by folder, by artist
+ * (runs of the same artist), or one flat group. Streams are gathered in a group of their own at the end.
+ */
+fun groups(tracks: List<Track>, by: GroupBy): List<Group> {
+    if (by == GroupBy.ALBUM) return groupsWithStreams(tracks) { groups(it) }
+    if (by == GroupBy.NONE) return if (tracks.isEmpty()) emptyList() else listOf(Group("none", "", tracks = tracks))
+    return groupsWithStreams(tracks) { files ->
+        val out = mutableListOf<Group>()
+        var run = mutableListOf<Track>()
+        fun key(t: Track) = if (by == GroupBy.FOLDER) t.folder else t.artist.lowercase(Locale.ROOT)
+        fun flush() {
+            if (run.isEmpty()) return
+            val f = run.first()
+            out += if (by == GroupBy.FOLDER) Group("folder", f.folder.substringAfterLast('/'), tracks = run)
+            else Group("artist", f.artist, tracks = run)
+            run = mutableListOf()
+        }
+        for (t in files) {
+            if (run.isNotEmpty() && key(run.last()) != key(t)) flush()
+            run.add(t)
+        }
+        flush()
+        out
+    }
+}
+
+private fun groupsWithStreams(tracks: List<Track>, files: (List<Track>) -> List<Group>): List<Group> {
+    val (streams, rest) = tracks.partition { it.stream }
+    return files(rest) + if (streams.isEmpty()) emptyList() else listOf(Group("radio", "", tracks = streams))
+}
+
+/** A key that stays the same for a group while the playlist changes a little (collapsed groups are kept by it). */
+fun groupKey(g: Group): String = g.kind + "|" + g.title + "|" + (g.tracks.firstOrNull()?.folder ?: "")
+
+/** "37,42 MB", "2,36 GB", "512 KB". */
+fun fmtSize(bytes: Long, locale: Locale = Locale.getDefault()): String = when {
+    bytes >= 1L shl 30 -> String.format(locale, "%.2f GB", bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> String.format(locale, "%.2f MB", bytes / (1L shl 20).toDouble())
+    bytes >= 1024 -> "${bytes / 1024} KB"
+    else -> "$bytes B"
+}
+
+/** AIMP's second line: "FLAC :: 44 kHz :: 934 kbps :: Stereo :: 37,42 MB" (what is known of it). */
+fun techLine(t: Track, locale: Locale = Locale.getDefault()): String {
+    if (t.stream) return listOf("URL", t.uri.substringAfter("://").substringBefore('/')).joinToString(" :: ")
+    val parts = mutableListOf<String>()
+    if (t.ext.isNotEmpty()) parts += t.ext.uppercase(Locale.ROOT)
+    if (t.rate > 0) parts += "${t.rate / 1000} kHz"
+    val kbps = if (t.bitrate > 0) t.bitrate else if (t.size > 0 && t.duration > 1 && !t.cue) (t.size * 8 / t.duration / 1000).toInt() else 0
+    if (kbps > 0) parts += "$kbps kbps"
+    when (t.channels) {
+        0 -> {}
+        1 -> parts += "Mono"
+        2 -> parts += "Stereo"
+        6 -> parts += "5.1"
+        8 -> parts += "7.1"
+        else -> parts += "${t.channels} ch"
+    }
+    if (t.size > 0 && !t.cue) parts += fmtSize(t.size, locale)
+    if (t.cue) parts += "CUE"
+    return parts.joinToString(" :: ")
+}
+
+/** "66 / 6:02:30 / 2,36 GB": tracks, time, size (a CUE file is counted once). */
+fun summary(tracks: List<Track>, locale: Locale = Locale.getDefault()): String {
+    val size = tracks.filter { !it.stream }.distinctBy { it.uri }.sumOf { it.size }
+    return listOf(tracks.size.toString(), fmtTime(tracks.sumOf { it.duration }), fmtSize(size, locale)).joinToString(" / ")
+}
+
+// ───────────── radio / URLs ─────────────
+
+/** A station / a stream by its address; the title is the name given, else the host. */
+fun streamTrack(url: String, title: String = ""): Track {
+    val u = url.trim()
+    val host = u.substringAfter("://").substringBefore('/').substringBefore('?')
+    val ext = u.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
+        .takeIf { it.length in 2..4 && it.all(Char::isLetterOrDigit) } ?: ""
+    return Track(trackId(u), u, title.trim().ifEmpty { host }, folder = host, ext = ext)
+}
+
+fun isUrl(s: String): Boolean = s.trim().let { (it.startsWith("http://") || it.startsWith("https://")) && it.length > 10 && ' ' !in it }
+
+/** The stations of a .pls or an .m3u (with #EXTINF names). Entries that are not URLs are left out. */
+fun parseRemotePlaylist(text: String): List<Pair<String, String>> {
+    val lines = text.lines().map { it.trim() }
+    if (lines.any { it.equals("[playlist]", ignoreCase = true) }) {
+        val files = sortedMapOf<Int, String>()
+        val titles = HashMap<Int, String>()
+        for (l in lines) {
+            val m = Regex("""^(File|Title)(\d+)=(.*)$""", RegexOption.IGNORE_CASE).find(l) ?: continue
+            val n = m.groupValues[2].toInt()
+            if (m.groupValues[1].equals("File", true)) files[n] = m.groupValues[3].trim() else titles[n] = m.groupValues[3].trim()
+        }
+        return files.entries.filter { isUrl(it.value) }.map { it.value to (titles[it.key] ?: "") }
+    }
+    val out = mutableListOf<Pair<String, String>>()
+    var title = ""
+    for (l in lines) {
+        when {
+            l.startsWith("#EXTINF", ignoreCase = true) -> title = l.substringAfter(',', "").trim()
+            l.startsWith("#") || l.isEmpty() -> {}
+            else -> {
+                if (isUrl(l)) out += l to title
+                title = ""
+            }
+        }
+    }
+    return out
 }

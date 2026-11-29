@@ -57,6 +57,25 @@ class Store(context: Context) {
         get() = sp.getBoolean("waveform", true)
         set(v) = put("waveform", v)
 
+    /** How a playlist is grouped ("Group by"), per playlist. */
+    fun groupBy(id: Int): com.ruf790.artcore.mobile.logic.GroupBy = try {
+        com.ruf790.artcore.mobile.logic.GroupBy.valueOf(str("group_$id", "ALBUM"))
+    } catch (e: IllegalArgumentException) {
+        com.ruf790.artcore.mobile.logic.GroupBy.ALBUM
+    }
+
+    fun setGroupBy(id: Int, g: com.ruf790.artcore.mobile.logic.GroupBy) = put("group_$id", g.name)
+
+    /** Collapsed groups: "playlist id|group key". */
+    var collapsed: Set<String>
+        get() = sp.getStringSet("collapsed", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("collapsed", v).apply()
+
+    /** AIMP's second line of a track: "FLAC :: 44 kHz :: 934 kbps :: Stereo :: 37,42 MB". */
+    var techLine: Boolean
+        get() = sp.getBoolean("tech_line", true)
+        set(v) = put("tech_line", v)
+
     var speed: Float
         get() = sp.getFloat("speed", 1f)
         set(v) = sp.edit().putFloat("speed", v).apply()

@@ -170,18 +170,17 @@ class ScreenshotTest {
     }
 
     private fun tracks(dark: Boolean, ru: Boolean) = shoot("tracks", dark, ru) {
-        TracksScreen(model(mutilate[1], mutilate[2], 2, "FLAC · 44.1 kHz"), covers, { 114.0 }, none, 0, {}, "", {},
-            {}, {}, {}, {}, listOf("x" to {}))
+        TracksScreen(model(mutilate[1], mutilate[2], 2, "FLAC · 44.1 kHz"), covers, { 114.0 }, none, 0, {}, "", {})
     }
 
     private fun empty(dark: Boolean, ru: Boolean) = shoot("empty", dark, ru) {
         TracksScreen(UiModel(playlists = listOf(Playlist(0, if (ru) "Моя музыка" else "My music"))), covers, { 0.0 }, none, 0,
-            {}, "", {}, {}, {}, {}, {}, emptyList())
+            {}, "", {})
     }
 
     private fun scanning(dark: Boolean, ru: Boolean) = shoot("scanning", dark, ru) {
         TracksScreen(model(mutilate[0], mutilate[1], 1, "").copy(scan = Scan("Music/Test/Multichannel", 37)), covers, { 30.0 },
-            none, 0, {}, "", {}, {}, {}, {}, {}, emptyList())
+            none, 0, {}, "", {})
     }
 
     private fun now(dark: Boolean, ru: Boolean) = shoot("now_playing", dark, ru) {
@@ -209,9 +208,43 @@ class ScreenshotTest {
 
     private fun mostPlayed(dark: Boolean, ru: Boolean) = shoot("most_played", dark, ru) {
         TracksScreen(model(mutilate[0], mutilate[1], 1, "").copy(playlists = withVirtual()), covers, { 30.0 }, none, MOST_PLAYED,
-            {}, "", {}, {}, {}, {}, {}, emptyList())
+            {}, "", {})
     }
 
+    private val radio = listOf(
+        com.ruf790.artcore.mobile.logic.streamTrack("https://stream.example.net:8000/hardcore", "Hardcore Radio"),
+        com.ruf790.artcore.mobile.logic.streamTrack("https://stream.example.net/gabber.mp3", "Gabber FM"),
+    )
+
+    private fun techList(dark: Boolean, ru: Boolean) = shoot("tracks_tech", dark, ru) {
+        val m = model(mutilate[1], mutilate[2], 2, "")
+        val pls = listOf(m.playlists[0].copy(tracks = m.playlists[0].tracks + radio)) + m.playlists.drop(1)
+        TracksScreen(m.copy(playlists = pls, techLine = true, groupBy = com.ruf790.artcore.mobile.logic.GroupBy.FOLDER,
+            collapsed = setOf("folder|Multichannel|Music/Test/Multichannel")),
+            covers, { 114.0 }, none, 0, {}, "", {})
+    }
+
+    private fun radioNow(dark: Boolean, ru: Boolean) = shoot("radio", dark, ru) {
+        val m = model(radio[0], null, 0, "MP3 · 44.1 kHz")
+        NowPlayingScreen(m.copy(state = m.state.copy(duration = 0.0, onAir = "Angerfist - Raise Your Fist"), wave = null),
+            covers, { 754.0 }, none, {}, {}, {})
+    }
+
+    private fun queueScreen(dark: Boolean, ru: Boolean) = shoot("queue", dark, ru) {
+        com.ruf790.artcore.mobile.ui.QueueScreen(listOf(mutilate[3], surround[2], loose[1]), covers, none) {}
+    }
+
+    private fun info(dark: Boolean, ru: Boolean) = shoot("track_info", dark, ru) {
+        TracksScreen(model(mutilate[1], mutilate[2], 2, ""), covers, { 114.0 }, none, 0, {}, "", {})
+        com.ruf790.artcore.mobile.ui.TrackInfoDialog(mutilate[0].copy(rate = 44100, channels = 2, bitrate = 934),
+            PlayStat(14, 1764400000000)) {}
+    }
+
+    @Test fun techLightRu() = techList(false, true)
+    @Test fun techDarkEn() = techList(true, false)
+    @Test fun radioLightRu() = radioNow(false, true)
+    @Test fun queueLightRu() = queueScreen(false, true)
+    @Test fun trackInfoLightRu() = info(false, true)
     @Test fun mostPlayedLightRu() = mostPlayed(false, true)
     @Test fun editorLightRu() = editor(false, true)
     @Test fun speedLightRu() = speed(false, true)
