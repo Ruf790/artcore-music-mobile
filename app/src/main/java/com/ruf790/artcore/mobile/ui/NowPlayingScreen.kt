@@ -1,5 +1,6 @@
 package com.ruf790.artcore.mobile.ui
 
+import androidx.compose.animation.core.animateFloat
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -289,11 +290,10 @@ private fun RecChip(rec: com.ruf790.artcore.mobile.engine.RecState?, onClick: ()
         }
     }
     val on = rec != null
-    val blink = if (on) {
-        val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "rec")
-        tr.animateFloat(1f, 0.25f, androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "dot").value
-    } else 1f
+    val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "rec")
+    val pulse by tr.animateFloat(1f, 0.25f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween<Float>(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "dot")
+    val blink = if (on) pulse else 1f
     Row(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).background(if (on) p.red else p.bg2)
         .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background((if (on) Color.White else p.red).copy(alpha = blink)))
