@@ -240,6 +240,21 @@ class ScreenshotTest {
             PlayStat(14, 1764400000000)) {}
     }
 
+    private fun abNow(dark: Boolean, ru: Boolean) = shoot("ab_repeat", dark, ru) {
+        val m = model(mutilate[1], mutilate[2], 2, "FLAC · 44.1 kHz")
+        NowPlayingScreen(m.copy(state = m.state.copy(abA = 92.0, abB = 151.0)), covers, { 120.0 }, none, {}, {}, {}, coverColors = true)
+    }
+
+    private fun recording(dark: Boolean, ru: Boolean) = shoot("radio_rec", dark, ru) {
+        val m = model(radio[0], null, 0, "MP3 · 44.1 kHz")
+        NowPlayingScreen(m.copy(state = m.state.copy(duration = 0.0, onAir = "Angerfist - Raise Your Fist"), wave = null,
+            rec = com.ruf790.artcore.mobile.engine.RecState(radio[0].uri, radio[0].title, true, "Angerfist - Raise Your Fist.mp3",
+                9_437_184, 3, System.currentTimeMillis() - 754_000)),
+            covers, { 754.0 }, none, {}, {}, {})
+    }
+
+    @Test fun abLightRu() = abNow(false, true)
+    @Test fun recLightRu() = recording(false, true)
     @Test fun techLightRu() = techList(false, true)
     @Test fun techDarkEn() = techList(true, false)
     @Test fun radioLightRu() = radioNow(false, true)

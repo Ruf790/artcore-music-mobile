@@ -17,7 +17,11 @@ import com.ruf790.artcore.mobile.lib.Library
 import com.ruf790.artcore.mobile.lib.Store
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EQ_BANDS
+import com.ruf790.artcore.mobile.logic.abLoops
+import com.ruf790.artcore.mobile.logic.abTap as abNext
 import com.ruf790.artcore.mobile.logic.countsAsPlayed
+import com.ruf790.artcore.mobile.logic.crossfadeAllowed
+import com.ruf790.artcore.mobile.logic.crossfadeStarts
 import com.ruf790.artcore.mobile.logic.isPlaylistFile
 import com.ruf790.artcore.mobile.logic.streamTrack
 import com.ruf790.artcore.mobile.logic.waveSlice
@@ -170,6 +174,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     fun pause() {
         val p = mp ?: return
         if (_state.value.status != Status.PLAY) return
+        endCrossfade()
         set(Status.PAUSE)
         savePosition()
         if (store.fades) {
@@ -239,6 +244,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     }
 
     private fun rebuild() {
+        endCrossfade()
         audioDirty = false
         val st = _state.value
         val t = st.track
@@ -262,6 +268,8 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     }
 
     fun stop() {
+        endCrossfade()
+        recorder.stop()
         savePosition()
         mp?.stop()
         loaded = false
@@ -471,9 +479,86 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private fun player(): MediaPlayer = mp ?: MediaPlayer(Vlc.get(ctx)).also { p ->
         mp = p
         p.setEventListener(object : MediaPlayer.EventListener {
-            override fun onEvent(event: MediaPlayer.Event) = onVlc(event)
+            // the player that fades out in a crossfade is not the current one: its end is not the track's end
+            override fun onEvent(event: MediaPlayer.Event) {
+                if (p === mp) onVlc(event)
+            }
         })
     }
+
+    // ---- crossfade: the next track starts on a second player while this one fades out -------------------------
+
+    private var crossing = false              // load() is starting the next track of a crossfade
+    private var crossMs = 0L
+    private var xfOld: MediaPlayer? = null
+    private var xfOldMedia: Media? = null
+    private var xfOldPfd: ParcelFileDescriptor? = null
+    private var xfJob: kotlinx.coroutines.Job? = null
+
+    /** The fading player goes at once (a pause, a stop, another track by hand). */
+    private fun endCrossfade() {
+        xfJob?.cancel()
+        xfJob = null
+        val p = xfOld ?: return
+        xfOld = null
+        try { p.stop() } catch (e: Throwable) { }
+        try { p.release() } catch (e: Throwable) { }
+        xfOldMedia?.release()
+        xfOldMedia = null
+        try { xfOldPfd?.close() } catch (e: Exception) { }
+        xfOldPfd = null
+    }
+
+    private fun startCrossfade(seconds: Int) {
+        endCrossfade()
+        remember(0.0)
+        val old = mp ?: return
+        // this player keeps playing the end of the track; the next one gets a player of its own
+        xfOld = old
+        xfOldMedia = media
+        xfOldPfd = pfd
+        mp = null
+        media = null
+        pfd = null
+        crossMs = seconds * 1000L
+        crossing = true
+        try {
+            advance(auto = true)
+        } finally {
+            crossing = false
+        }
+        val start = (100 * volumeFactor).toInt()
+        xfJob = scope.launch {
+            val steps = (crossMs / 50).coerceAtLeast(1)
+            for (i in 1..steps) {
+                try { old.setVolume((start * (1f - i.toFloat() / steps)).toInt().coerceIn(0, 100)) } catch (e: Throwable) { }
+                delay(50)
+            }
+            endCrossfade()
+        }
+    }
+
+    // ---- A-B repeat -------------------------------------------------------------------------------------------
+
+    /** The A-B button: A here → B here → off. */
+    fun abTap() {
+        val st = _state.value
+        val t = st.track ?: return
+        if (t.stream) return
+        val (a, b) = abNext(st.abA, st.abB, position())
+        _state.value = st.copy(abA = a, abB = b)
+    }
+
+    // ---- recording the radio ----------------------------------------------------------------------------------
+
+    val recorder = Recorder(ctx)
+
+    fun recordStart(perTrack: Boolean) {
+        val t = _state.value.track ?: return
+        if (t.stream) recorder.start(t, perTrack)
+    }
+
+    fun recordStop() = recorder.stop()
 
     private fun load(given: Track, startAt: Double?) {
         // a .pls / .m3u added as a file in 1.3.0: play its first station instead of the text file
@@ -483,7 +568,12 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
                 ?: given
         } else given
         if (!requestFocus()) return
-        savePosition()
+        if (!crossing) {
+            endCrossfade()
+            savePosition()
+        }
+        // recording another station than this one: it stops
+        recorder.state.value?.let { if (it.uri != t.uri) recorder.stop() }
         if (audioDirty && !library.busy) {
             audioDirty = false
             try { mp?.release() } catch (e: Throwable) { }
@@ -517,14 +607,15 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         media?.release()
         media = m
         applyEq()
-        if (store.fades) {
+        val inMs = if (crossing) crossMs else if (store.fades) FADE_SHORT else 0L
+        if (inMs > 0) {
             fadeJob?.cancel()
             fadeFactor = 0f
         }
         applyVolume()
         p.play()
         try { p.setRate(store.speed) } catch (e: Throwable) { }
-        if (store.fades) fade(1f, FADE_SHORT)
+        if (inMs > 0) fade(1f, inMs)
         loaded = true
         val start = startAt ?: if (remembersPosition(t.duration)) positions[t.id] ?: 0.0 else 0.0
         pendingStart = 0.0
@@ -533,7 +624,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         }, 250)
         val idx = tracks.indexOfFirst { it.id == t.id }
         _state.value = _state.value.copy(status = Status.PLAY, track = t, duration = t.duration,
-            index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "", onAir = "",
+            index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "", onAir = "", abA = -1.0, abB = -1.0,
             format = formatLine(t.ext, t.size, t.duration, 0, 0))
         refreshNext()
         applyVolume()
@@ -666,8 +757,21 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             if (_state.value.status != Status.PLAY && _state.value.sleepAt <= 0) {
                 _state.first { it.status == Status.PLAY || it.sleepAt > 0 }
             }
-            delay(500)
+            val ab = _state.value.abA >= 0 && _state.value.abB > 0
+            delay(if (ab) 100 else 500)
             val st = _state.value
+            if (st.status == Status.PLAY && loaded) {
+                val pos = position()
+                if (abLoops(st.abA, st.abB, pos)) {
+                    seek(st.abA)
+                } else if (!ab && xfOld == null && !st.sleepEndOfTrack && st.track != null) {
+                    val sec = store.crossfade
+                    if (sec > 0 && crossfadeStarts(pos, st.duration, sec)) {
+                        val nx = upNext.firstOrNull() ?: queue.peek(cur, st.repeat)?.let { tracks.getOrNull(it) }
+                        if (crossfadeAllowed(st.track, nx, sec, st.repeat, st.duration)) startCrossfade(sec)
+                    }
+                }
+            }
             if (st.sleepAt > 0) {
                 val left = st.sleepAt - SystemClock.elapsedRealtime()
                 if (left <= 0) {

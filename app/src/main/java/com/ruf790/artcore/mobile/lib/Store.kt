@@ -76,6 +76,11 @@ class Store(context: Context) {
         get() = sp.getBoolean("tech_line", true)
         set(v) = put("tech_line", v)
 
+    /** Crossfade between tracks, seconds (0 — off). */
+    var crossfade: Int
+        get() = sp.getInt("crossfade", 0)
+        set(v) = sp.edit().putInt("crossfade", v).apply()
+
     var speed: Float
         get() = sp.getFloat("speed", 1f)
         set(v) = sp.edit().putFloat("speed", v).apply()

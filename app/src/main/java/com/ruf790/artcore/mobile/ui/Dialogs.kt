@@ -1,6 +1,8 @@
 package com.ruf790.artcore.mobile.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -247,7 +249,9 @@ fun SettingsDialog(
     fades: Boolean = true, onFades: (Boolean) -> Unit = {},
     waveform: Boolean = true, onWaveform: (Boolean) -> Unit = {},
     techLine: Boolean = true, onTechLine: (Boolean) -> Unit = {},
+    crossfade: Int = 0, onCrossfade: (Int) -> Unit = {},
 ) {
+    var xf by remember { mutableStateOf(crossfade) }
     var rg by remember { mutableStateOf(replayGain) }
     val p = LocalPalette.current
     AlertDialog(
@@ -267,6 +271,18 @@ fun SettingsDialog(
                 Toggle(stringResource(R.string.resume), resume, onResume)
                 Toggle(stringResource(R.string.pause_unplug), pauseOnUnplug, onPauseOnUnplug)
                 Toggle(stringResource(R.string.fades), fades, onFades)
+                Text(stringResource(R.string.crossfade), color = p.text, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+                    listOf(0, 1, 2, 3, 5, 7, 10).forEach { s ->
+                        val on = s == xf
+                        Text(if (s == 0) stringResource(R.string.off) else "$s s", color = if (on) Color.White else p.text,
+                            fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(end = 6.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                                .background(if (on) p.red else p.bg2).clickable { xf = s; onCrossfade(s) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+                Text(stringResource(R.string.crossfade_hint), color = p.text2, fontSize = 12.sp)
                 Toggle(stringResource(R.string.mono), mono, onMono)
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.replay_gain), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -398,5 +414,28 @@ fun InfoDialog(text: String, onDismiss: () -> Unit) {
         containerColor = p.bg,
         text = { Text(text, color = p.text) },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok), color = p.red) } },
+    )
+}
+
+/** ⏺: one file, or a file for every track (by the titles the station sends). */
+@Composable
+fun RecordDialog(station: String, onStart: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.rec_title), color = p.text) },
+        text = {
+            Column {
+                Text(station, color = p.red, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.rec_single), color = p.text, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { onStart(false) }.padding(vertical = 10.dp))
+                Text(stringResource(R.string.rec_tracks), color = p.text, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { onStart(true) }.padding(vertical = 10.dp))
+                Text(stringResource(R.string.rec_hint), color = p.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
     )
 }

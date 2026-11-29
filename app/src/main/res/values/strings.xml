@@ -184,6 +184,16 @@
     <string name="url_failed">Could not load the playlist (no internet or a wrong address).</string>
     <string name="url_hint">The address of a stream: http(s)://…:8000/stream, .mp3, .aac. ICY titles are shown.</string>
     <string name="url_no_stations">No stations in this playlist.</string>
+    <string name="rec">REC</string>
+    <string name="rec_title">Record the radio</string>
+    <string name="rec_single">One file</string>
+    <string name="rec_tracks">A file for every track (by the titles from the station)</string>
+    <string name="rec_hint">Saved as the station sends it, without re-encoding, to Music/ArtCore Radio. The first and the last track of a recording by tracks are not whole. ⏺ again stops it.</string>
+    <string name="rec_saved">Recorded files: %1$d. They are in %2$s.</string>
+    <string name="rec_failed">Could not record the station: %1$s</string>
+    <string name="crossfade">Crossfade between tracks</string>
+    <string name="crossfade_hint">Not between tracks of one album or a CUE (mixes stay whole), not for radio.</string>
+    <string name="off">Off</string>
     <plurals name="tracks_n">
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>

@@ -87,6 +87,7 @@ data class UiModel(
     val groupBy: GroupBy = GroupBy.ALBUM,
     val collapsed: Set<String> = emptySet(),          // group keys of the shown playlist
     val techLine: Boolean = true,
+    val rec: com.ruf790.artcore.mobile.engine.RecState? = null,      // recording the radio
 )
 
 /** The buttons. */
@@ -116,6 +117,8 @@ interface Actions {
     fun playFromQueue(index: Int) {}
     fun clearQueue() {}
     fun moveInQueue(from: Int, to: Int) {}
+    fun abTap() {}
+    fun recordStop() {}
     val presets: List<String> get() = emptyList()
 }
 
@@ -273,7 +276,8 @@ fun Equalizer(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
  * the player seeks when the finger is lifted ([onSeek]). A tap seeks at once.
  */
 @Composable
-fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit, modifier: Modifier = Modifier) {
+fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit, modifier: Modifier = Modifier,
+            abA: Float = -1f, abB: Float = -1f) {
     val p = LocalPalette.current
     var width by remember { mutableFloatStateOf(1f) }
     var dragging by remember { mutableFloatStateOf(-1f) }
@@ -306,6 +310,7 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
         val x1 = size.width - r
         val x = x0 + (x1 - x0) * f
         drawRoundRect(p.line, Offset(x0, y - h / 2), Size(x1 - x0, h), CornerRadius(h / 2))
+        drawAb(abA, abB, x0, x1, p.red)
         if (enabled || f > 0f) {
             drawRoundRect(p.red, Offset(x0, y - h / 2), Size(x - x0, h), CornerRadius(h / 2))
             drawCircle(p.red, if (dragging >= 0f) r * 1.25f else r, Offset(x, y))
@@ -319,7 +324,7 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
  */
 @Composable
 fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit,
-            modifier: Modifier = Modifier) {
+            modifier: Modifier = Modifier, abA: Float = -1f, abB: Float = -1f) {
     val p = LocalPalette.current
     var width by remember { mutableFloatStateOf(1f) }
     var dragging by remember { mutableFloatStateOf(-1f) }
@@ -359,7 +364,23 @@ fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float)
         }
         // the place: a thin line while dragging
         if (dragging >= 0f) drawRect(p.red, Offset(playedX - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+        drawAb(abA, abB, 0f, size.width, p.red)
     }
+}
+
+/** A-B on a bar: the part between them shaded, A and B as thin lines with a dot on top. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAb(a: Float, b: Float, x0: Float, x1: Float, red: Color) {
+    if (a < 0f) return
+    val xa = x0 + (x1 - x0) * a.coerceIn(0f, 1f)
+    val w = 2.dp.toPx()
+    if (b > a) {
+        val xb = x0 + (x1 - x0) * b.coerceIn(0f, 1f)
+        drawRect(red.copy(alpha = 0.14f), Offset(xa, 0f), Size(xb - xa, size.height))
+        drawRect(red, Offset(xb - w / 2, 0f), Size(w, size.height))
+        drawCircle(red, 3.dp.toPx(), Offset(xb, 3.dp.toPx()))
+    }
+    drawRect(red, Offset(xa - w / 2, 0f), Size(w, size.height))
+    drawCircle(red, 3.dp.toPx(), Offset(xa, 3.dp.toPx()))
 }
 
 /**

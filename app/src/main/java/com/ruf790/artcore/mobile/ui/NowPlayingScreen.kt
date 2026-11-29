@@ -1,5 +1,6 @@
 package com.ruf790.artcore.mobile.ui
 
+import androidx.compose.animation.core.animateFloat
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +64,7 @@ fun NowPlayingScreen(
     compact: Boolean = false,
     coverColors: Boolean = false,
     onSpeed: () -> Unit = {},
+    onRecord: () -> Unit = {},
 ) {
     val base = LocalPalette.current
     val track = model.state.track
@@ -79,7 +81,7 @@ fun NowPlayingScreen(
         coverBg = lerp(base.coverBg, red, tint * 1.4f),
     )
     CompositionLocalProvider(LocalPalette provides tinted) {
-        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact, onSpeed)
+        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact, onSpeed, onRecord)
     }
 }
 
@@ -94,6 +96,7 @@ private fun NowPlayingBody(
     onSleep: () -> Unit,
     compact: Boolean,
     onSpeed: () -> Unit,
+    onRecord: () -> Unit,
 ) {
     val p = LocalPalette.current
     val st = model.state
@@ -158,8 +161,13 @@ private fun NowPlayingBody(
                     color = if (st.speed != 1f) p.red else p.text2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onSpeed)
                         .padding(horizontal = 8.dp, vertical = 6.dp))
-                RoundButton(R.drawable.ic_bookmark, stringResource(R.string.add_bookmark), 36.dp, Color.Transparent,
-                    p.text2, 20.dp) { actions.addBookmark() }
+                if (t != null && t.stream) {
+                    RecChip(model.rec, onRecord)
+                } else {
+                    AbChip(st.abA, st.abB, enabled = t != null && st.duration > 0) { actions.abTap() }
+                    RoundButton(R.drawable.ic_bookmark, stringResource(R.string.add_bookmark), 36.dp, Color.Transparent,
+                        p.text2, 20.dp) { actions.addBookmark() }
+                }
                 if (t != null) {
                     val fav = t.id in model.stats.favorites
                     RoundButton(if (fav) R.drawable.ic_star else R.drawable.ic_star_border,
@@ -174,13 +182,17 @@ private fun NowPlayingBody(
             val shown = drag ?: if (dur > 0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
             val bars = model.wave?.takeIf { w -> t != null && w.first == t.id }?.second
             if (bars != null) {
-                WaveBar(bars, shown, t != null && dur > 0, onDrag = { drag = it }, onSeek = { actions.seek(it * dur); drag = null })
+                WaveBar(bars, shown, t != null && dur > 0, onDrag = { drag = it }, onSeek = { actions.seek(it * dur); drag = null },
+                    abA = if (dur > 0 && st.abA >= 0) (st.abA / dur).toFloat() else -1f,
+                    abB = if (dur > 0 && st.abB >= 0) (st.abB / dur).toFloat() else -1f)
             } else {
                 SeekBar(
                     fraction = shown,
                     enabled = t != null && dur > 0,
                     onDrag = { drag = it },
                     onSeek = { actions.seek(it * dur); drag = null },
+                    abA = if (dur > 0 && st.abA >= 0) (st.abA / dur).toFloat() else -1f,
+                    abB = if (dur > 0 && st.abB >= 0) (st.abB / dur).toFloat() else -1f,
                 )
             }
             Row(Modifier.fillMaxWidth()) {
@@ -247,5 +259,46 @@ private fun SleepChip(at: Long, endOfTrack: Boolean, onClick: () -> Unit) {
         .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_timer), null, tint = p.red, modifier = Modifier.size(14.dp))
         Text(" $text", color = p.red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** "A-B": grey — off, "A" in red — A is set, "A-B" on red — the part plays round and round. */
+@Composable
+private fun AbChip(a: Double, b: Double, enabled: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val full = a >= 0 && b > a
+    val text = if (a >= 0 && !full) "A–" else "A-B"
+    Text(text, color = when {
+        full -> Color.White
+        a >= 0 -> p.red
+        enabled -> p.text2
+        else -> p.text2.copy(alpha = 0.4f)
+    }, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (full) p.red else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp))
+}
+
+/** ⏺ for a station: "⏺ REC" — a tap starts a recording; while it records — red, its time and size, a tap stops. */
+@Composable
+private fun RecChip(rec: com.ruf790.artcore.mobile.engine.RecState?, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val time by produceState(0L, rec?.startedAt) {
+        while (rec != null) {
+            value = (System.currentTimeMillis() - rec.startedAt) / 1000
+            delay(1000)
+        }
+    }
+    val on = rec != null
+    val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "rec")
+    val pulse by tr.animateFloat(1f, 0.25f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween<Float>(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "dot")
+    val blink = if (on) pulse else 1f
+    Row(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).background(if (on) p.red else p.bg2)
+        .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background((if (on) Color.White else p.red).copy(alpha = blink)))
+        val label = if (rec == null) stringResource(R.string.rec)
+        else fmtTime(time.toDouble()) + " · " + com.ruf790.artcore.mobile.logic.fmtSize(rec.bytes)
+        Text("  $label", color = if (on) Color.White else p.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }
