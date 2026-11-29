@@ -74,6 +74,8 @@ data class PlayerState(
     val seeked: Long = 0,             // changes on every seek (the lock screen redraws its bar)
     val speed: Float = 1f,
     val onAir: String = "",           // a stream: what it plays now ("Artist - Title" from the station)
+    val abA: Double = -1.0,           // A-B repeat: the start / the end in seconds, -1 — not set
+    val abB: Double = -1.0,
 )
 
 data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long)

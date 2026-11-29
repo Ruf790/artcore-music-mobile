@@ -279,6 +279,9 @@ class MainActivity : ComponentActivity() {
         val stats by lib.stats.collectAsState()
         val wave by e.wave.collectAsState()
         val queue by e.upNextFlow.collectAsState()
+        val rec by e.recorder.state.collectAsState()
+        val recResult by e.recorder.result.collectAsState()
+        var recAsk by remember { mutableStateOf(false) }
         // the real playlists, then ★ / recent / most played made from the stats
         val allLists = remember(playlists, stats) {
             playlists + listOf(FAVORITES, RECENT, MOST_PLAYED).map { lib.virtual(it, stats, playlists) }
@@ -290,7 +293,7 @@ class MainActivity : ComponentActivity() {
         var techLine by remember { mutableStateOf(a.store.techLine) }
         val groupBy = remember(tab, groupByVersion) { a.store.groupBy(tab) }
         val model = UiModel(allLists, state, scan, bookmarks, eq, stats, wave, queue, groupBy,
-            collapsed.filter { it.startsWith("$tab|") }.map { it.substringAfter('|') }.toSet(), techLine)
+            collapsed.filter { it.startsWith("$tab|") }.map { it.substringAfter('|') }.toSet(), techLine, rec)
         var trackInfo by remember { mutableStateOf<Track?>(null) }
         var playlistInfo by remember { mutableStateOf(false) }
         var groupByOpen by remember { mutableStateOf(false) }
@@ -434,16 +437,28 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(1.dp).fillMaxHeight().background(pal.line))
                     Box(Modifier.weight(0.58f).fillMaxHeight()) {
                         NowPlayingScreen(model, covers, e::position, actions, openMenu, { page = Page.EQ }, { sleep = true },
-                            compact = true, coverColors = coverColors, onSpeed = { speedOpen = true })
+                            compact = true, coverColors = coverColors, onSpeed = { speedOpen = true },
+                            onRecord = { if (rec != null) e.recordStop() else recAsk = true })
                     }
                 }
                 page == Page.NOW -> NowPlayingScreen(model, covers, e::position, actions, { page = Page.LIBRARY },
-                    { page = Page.EQ }, { sleep = true }, coverColors = coverColors, onSpeed = { speedOpen = true })
+                    { page = Page.EQ }, { sleep = true }, coverColors = coverColors, onSpeed = { speedOpen = true },
+                    onRecord = { if (rec != null) e.recordStop() else recAsk = true })
                 else -> library(true)
             }
         }
 
         if (about) AboutDialog { about = false }
+        if (recAsk) {
+            RecordDialog(state.track?.title ?: "", onStart = { per -> recAsk = false; e.recordStart(per) }, onDismiss = { recAsk = false })
+        }
+        recResult?.let { r ->
+            val text = when {
+                r.error.isNotEmpty() && r.files == 0 -> stringResource(R.string.rec_failed, r.error)
+                else -> stringResource(R.string.rec_saved, r.files, r.folder)
+            }
+            InfoDialog(text) { e.recorder.clearResult() }
+        }
         trackInfo?.let { t -> TrackInfoDialog(t, stats.plays[t.id]) { trackInfo = null } }
         if (playlistInfo && pl != null) PlaylistInfoDialog(pl) { playlistInfo = false }
         if (groupByOpen) GroupByDialog(groupBy, onPick = { g -> a.store.setGroupBy(tab, g); groupByVersion++; groupByOpen = false },
@@ -534,6 +549,7 @@ class MainActivity : ComponentActivity() {
                 fades = a.store.fades, onFades = { a.store.fades = it },
                 waveform = a.store.waveform, onWaveform = { a.store.waveform = it; e.waveSettingChanged() },
                 techLine = techLine, onTechLine = { techLine = it; a.store.techLine = it },
+                crossfade = a.store.crossfade, onCrossfade = { a.store.crossfade = it },
             )
         }
     }
@@ -572,5 +588,7 @@ private class EngineActions(private val e: Engine, private val lib: Library) : A
     override fun playFromQueue(index: Int) = e.playFromQueue(index)
     override fun clearQueue() = e.clearQueue()
     override fun moveInQueue(from: Int, to: Int) = e.moveInQueue(from, to)
+    override fun abTap() = e.abTap()
+    override fun recordStop() = e.recordStop()
     override val presets: List<String> by lazy { e.presetNames() }
 }

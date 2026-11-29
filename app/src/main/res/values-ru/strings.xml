@@ -184,6 +184,16 @@
     <string name="url_failed">Не удалось загрузить плейлист (нет интернета или неверный адрес).</string>
     <string name="url_hint">Адрес потока: http(s)://…:8000/stream, .mp3, .aac. Название трека в эфире будет видно.</string>
     <string name="url_no_stations">В этом плейлисте нет станций.</string>
+    <string name="rec">ЗАПИСЬ</string>
+    <string name="rec_title">Запись эфира</string>
+    <string name="rec_single">Одним файлом</string>
+    <string name="rec_tracks">По трекам (по названиям из эфира)</string>
+    <string name="rec_hint">Сохраняется как есть, без перекодирования, в Music/ArtCore Radio. Первый и последний трек при записи по трекам неполные. Повторное нажатие ⏺ останавливает запись.</string>
+    <string name="rec_saved">Записано файлов: %1$d. Они в папке %2$s.</string>
+    <string name="rec_failed">Не удалось записать станцию: %1$s</string>
+    <string name="crossfade">Плавный переход между треками</string>
+    <string name="crossfade_hint">Кроме треков одного альбома и CUE (сведённые миксы не режутся) и радио.</string>
+    <string name="off">Выкл</string>
     <plurals name="tracks_n">
         <item quantity="one">%1$d трек</item>
         <item quantity="few">%1$d трека</item>
