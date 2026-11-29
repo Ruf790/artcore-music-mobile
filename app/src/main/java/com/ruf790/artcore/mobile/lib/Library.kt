@@ -1,0 +1,160 @@
+package com.ruf790.artcore.mobile.lib
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.ruf790.artcore.mobile.R
+import com.ruf790.artcore.mobile.logic.Codec
+import com.ruf790.artcore.mobile.logic.Playlist
+import com.ruf790.artcore.mobile.logic.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** "Adding a folder": what is being read now and how many files were found. */
+data class Scan(val folder: String, val found: Int)
+
+/**
+ * The playlists (tabs), like the playlists of ArtCore Music on Windows: filled from folders or single files,
+ * grouped by album, kept in files/library.json.
+ */
+class Library(private val ctx: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val file = File(ctx.filesDir, "library.json")
+    private val scanner = Scanner(ctx)
+    private var scanJob: Job? = null
+
+    private val _playlists = MutableStateFlow(load())
+    val playlists: StateFlow<List<Playlist>> = _playlists
+    private val _scan = MutableStateFlow<Scan?>(null)
+    val scan: StateFlow<Scan?> = _scan
+
+    private fun load(): List<Playlist> {
+        val list = try {
+            if (file.exists()) Codec.library(file.readText()) else emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return list.ifEmpty { listOf(Playlist(0, ctx.getString(R.string.default_playlist))) }
+    }
+
+    private fun save() {
+        val json = Codec.library(_playlists.value)
+        scope.launch(Dispatchers.IO) {
+            synchronized(file) {
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(json)
+                tmp.renameTo(file)
+            }
+        }
+    }
+
+    private fun update(f: (List<Playlist>) -> List<Playlist>) {
+        _playlists.value = f(_playlists.value)
+        save()
+    }
+
+    fun playlist(id: Int): Playlist? = _playlists.value.firstOrNull { it.id == id }
+
+    fun create(name: String): Int {
+        val id = (_playlists.value.maxOfOrNull { it.id } ?: -1) + 1
+        update { it + Playlist(id, name.trim().ifEmpty { ctx.getString(R.string.new_playlist) }) }
+        return id
+    }
+
+    fun rename(id: Int, name: String) = update { l -> l.map { if (it.id == id && name.isNotBlank()) it.copy(name = name.trim()) else it } }
+
+    fun delete(id: Int) = update { l ->
+        val rest = l.filter { it.id != id }
+        rest.ifEmpty { listOf(Playlist(0, ctx.getString(R.string.default_playlist))) }
+    }
+
+    fun clear(id: Int) = update { l -> l.map { if (it.id == id) it.copy(tracks = emptyList(), folders = emptyList()) else it } }
+
+    fun remove(id: Int, trackId: Long) = update { l ->
+        l.map { if (it.id == id) it.copy(tracks = it.tracks.filter { t -> t.id != trackId }) else it }
+    }
+
+    fun add(id: Int, tracks: List<Track>) = update { l ->
+        l.map { p ->
+            if (p.id != id) p else {
+                val have = p.tracks.map { it.id }.toHashSet()
+                p.copy(tracks = p.tracks + tracks.filter { it.id !in have })
+            }
+        }
+    }
+
+    /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */
+    fun addFolder(id: Int, tree: Uri) {
+        try {
+            ctx.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            // still readable for this session
+        }
+        runScan {
+            val found = scanner.scanTree(tree, { n, folder -> _scan.value = Scan(folder, n) })
+            withContext(Dispatchers.Main) {
+                add(id, found)
+                update { l ->
+                    l.map { p -> if (p.id == id && tree.toString() !in p.folders) p.copy(folders = p.folders + tree.toString()) else p }
+                }
+            }
+        }
+    }
+
+    /** Single files (picked or opened from another app). */
+    fun addFiles(id: Int, uris: List<Uri>) {
+        uris.forEach {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: SecurityException) { }
+        }
+        runScan {
+            val found = uris.mapIndexedNotNull { i, u -> _scan.value = Scan("", i); scanner.scanFile(u) }
+            withContext(Dispatchers.Main) { add(id, found) }
+        }
+    }
+
+    suspend fun readFile(uri: Uri): Track? = withContext(Dispatchers.IO) { scanner.scanFile(uri) }
+
+    /** Read the playlist's folders again: new files are added, removed ones go, the order of the rest is kept. */
+    fun rescan(id: Int) {
+        val p = playlist(id) ?: return
+        if (p.folders.isEmpty()) return
+        runScan {
+            val fresh = p.folders.flatMap { f -> scanner.scanTree(Uri.parse(f), { n, folder -> _scan.value = Scan(folder, n) }) }
+            withContext(Dispatchers.Main) {
+                update { l ->
+                    l.map { pl ->
+                        if (pl.id != id) pl else {
+                            val byId = fresh.associateBy { it.id }
+                            val kept = pl.tracks.mapNotNull { t -> if (t.source.isEmpty()) t else byId[t.id] }
+                            val keptIds = kept.map { it.id }.toHashSet()
+                            pl.copy(tracks = kept + fresh.filter { it.id !in keptIds })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runScan(work: suspend () -> Unit) {
+        if (scanJob?.isActive == true) return
+        _scan.value = Scan("", 0)
+        scanJob = scope.launch(Dispatchers.IO) {
+            try {
+                work()
+            } finally {
+                _scan.value = null
+            }
+        }
+    }
+
+    val busy: Boolean get() = scanJob?.isActive == true
+}

@@ -1,0 +1,207 @@
+package com.ruf790.artcore.mobile.logic
+
+import java.util.Locale
+
+/**
+ * A track of a playlist: a file the user added (a folder or single files), with the tags read once when it was added.
+ * [art]: "" — no picture, "e" — the picture is inside the file, otherwise the uri of the folder's cover image.
+ */
+data class Track(
+    val id: Long,
+    val uri: String,
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val year: String = "",
+    val number: Int = 0,
+    val duration: Double = 0.0,
+    val folder: String = "",          // the folder path shown to the user, "Music/Angerfist/2008 - Mutilate"
+    val ext: String = "",
+    val size: Long = 0,
+    val art: String = "",
+    val source: String = "",          // the folder (tree uri) the track was added from; "" for single files
+)
+
+/** A playlist (a tab), the folders it was filled from (for "Rescan"). */
+data class Playlist(
+    val id: Int,
+    val name: String,
+    val tracks: List<Track> = emptyList(),
+    val folders: List<String> = emptyList(),
+) {
+    val duration: Double get() = tracks.sumOf { it.duration }
+}
+
+/** A run of tracks of the same album in the same folder ("album"), or the loose files of a folder ("folder"). */
+data class Group(
+    val kind: String,
+    val title: String,
+    val artist: String = "",
+    val year: String = "",
+    val tracks: List<Track> = emptyList(),
+)
+
+enum class Status { STOP, PLAY, PAUSE }
+
+/** What the player is doing; [playlist] -1: a file opened from another app. */
+data class PlayerState(
+    val status: Status = Status.STOP,
+    val playlist: Int = 0,
+    val track: Track? = null,
+    val duration: Double = 0.0,
+    val shuffle: Boolean = false,
+    val repeat: String = "off",       // off | all | one
+    val index: Int = 0,               // 1-based place in the playlist
+    val count: Int = 0,
+    val next: Track? = null,
+    val format: String = "",
+    val sleepAt: Long = 0,            // elapsedRealtime of the sleep timer, 0 — off
+    val sleepEndOfTrack: Boolean = false,
+    val error: String = "",
+    val seeked: Long = 0,             // changes on every seek (the lock screen redraws its bar)
+)
+
+data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long)
+
+fun fmtTime(seconds: Double): String {
+    val s = if (seconds.isNaN() || seconds < 0) 0L else seconds.toLong()
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec)
+    else String.format(Locale.ROOT, "%d:%02d", m, sec)
+}
+
+/** "Artist · Album · 2008" under the title. */
+fun subtitle(t: Track): String = listOf(t.artist, t.album, t.year).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** A stable id from the uri (64-bit FNV-1a): the same file has the same id in every playlist and after a rescan. */
+fun trackId(uri: String): Long {
+    var h = -0x340d631b7bdddcdbL
+    for (c in uri) {
+        h = h xor c.code.toLong()
+        h *= 0x100000001b3L
+    }
+    return h and Long.MAX_VALUE
+}
+
+val AUDIO_EXT = setOf(
+    "mp3", "mp2", "mpa", "flac", "ape", "wv", "m4a", "m4b", "mp4", "aac", "alac", "ogg", "oga", "opus", "wav", "w64",
+    "aif", "aiff", "aifc", "wma", "mpc", "mp+", "tak", "tta", "dsf", "dff", "mka", "ac3", "eac3", "dts", "spx", "caf",
+    "amr", "3gp", "mod", "xm", "it", "s3m",
+)
+
+val COVER_NAMES = listOf("cover", "folder", "front", "albumart", "album", "art", "scan")
+
+fun extOf(name: String): String = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+fun isAudio(name: String): Boolean = extOf(name) in AUDIO_EXT
+
+/** The picture of a folder: cover.jpg / folder.png / front.jpg …, else the first image; null — none. */
+fun pickCover(images: List<String>): String? {
+    if (images.isEmpty()) return null
+    val byBase = images.associateBy { it.substringBeforeLast('.').lowercase(Locale.ROOT) }
+    for (n in COVER_NAMES) byBase[n]?.let { return it }
+    return images.firstOrNull { n -> COVER_NAMES.any { n.lowercase(Locale.ROOT).startsWith(it) } } ?: images.sorted().first()
+}
+
+fun isImage(name: String): Boolean = extOf(name) in setOf("jpg", "jpeg", "png", "webp")
+
+/**
+ * Tags from the file name when the file has none: "01 - Artist - Title", "01. Title", "Artist - Title", "03 Title".
+ * Returns number (0 — none), artist, title.
+ */
+fun guessFromName(fileName: String): Triple<Int, String, String> {
+    var s = fileName.substringBeforeLast('.').replace('_', ' ').trim()
+    var num = 0
+    val m = Regex("""^(?:(\d{1,2})[-.](\d{1,3})|(\d{1,3}))\s*(?:[-.)]\s*|\s+)(.+)$""").find(s)
+    if (m != null) {
+        val n = m.groupValues[2].ifEmpty { m.groupValues[3] }
+        num = n.toIntOrNull() ?: 0
+        s = m.groupValues[4].trim()
+    }
+    val parts = s.split(" - ", limit = 2)
+    return if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+        Triple(num, parts[0].trim(), parts[1].trim())
+    } else {
+        Triple(num, "", s.ifEmpty { fileName })
+    }
+}
+
+/** "3/12" → 3. */
+fun parseNumber(s: String?): Int = s?.trim()?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
+
+/** "2008-05-01" / "2008" → "2008". */
+fun parseYear(s: String?): String = s?.let { Regex("""(1[89]|20)\d\d""").find(it)?.value } ?: ""
+
+/** The playlist as albums: a new group when the folder or the album changes. */
+fun groups(tracks: List<Track>): List<Group> {
+    val out = mutableListOf<Group>()
+    var run = mutableListOf<Track>()
+    fun flush() {
+        if (run.isEmpty()) return
+        val f = run.first()
+        if (f.album.isNotEmpty()) {
+            val artists = run.map { it.artist }.filter { it.isNotEmpty() }.distinct()
+            val artist = when {
+                artists.size == 1 -> artists[0]
+                artists.isEmpty() -> ""
+                else -> "VA"
+            }
+            out += Group("album", f.album, artist, run.map { it.year }.firstOrNull { it.isNotEmpty() } ?: "", run)
+        } else {
+            out += Group("folder", f.folder.substringAfterLast('/'), "", "", run)
+        }
+        run = mutableListOf()
+    }
+    for (t in tracks) {
+        val last = run.lastOrNull()
+        if (last != null && (last.folder != t.folder || last.album != t.album)) flush()
+        run.add(t)
+    }
+    flush()
+    return out
+}
+
+/** Every word of the query in the title, the artist, the album or the folder. */
+fun matches(t: Track, query: String): Boolean {
+    val words = query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return true
+    val hay = "${t.title} ${t.artist} ${t.album} ${t.folder}".lowercase(Locale.ROOT)
+    return words.all { hay.contains(it) }
+}
+
+fun filterGroups(groups: List<Group>, query: String): List<Group> {
+    if (query.isBlank()) return groups
+    return groups.mapNotNull { g ->
+        val tr = g.tracks.filter { matches(it, query) }
+        if (tr.isEmpty()) null else g.copy(tracks = tr)
+    }
+}
+
+/** The order of a folder's files: by folder, then disc/number, then name. */
+fun sortForPlaylist(tracks: List<Track>): List<Track> =
+    tracks.sortedWith(compareBy<Track>({ it.folder.lowercase(Locale.ROOT) },
+        { if (it.number > 0) it.number else Int.MAX_VALUE }, { it.uri.substringAfterLast("%2F").lowercase(Locale.ROOT) }))
+
+/**
+ * "FLAC · 44.1 kHz · 5.1", "MP3 · 320 kbps · 44.1 kHz". Lossless formats show no bitrate; lossy ones the
+ * average one (size / duration).
+ */
+fun formatLine(ext: String, size: Long, duration: Double, rate: Int, channels: Int): String {
+    val lossless = ext in setOf("flac", "ape", "wv", "wav", "w64", "aif", "aiff", "aifc", "alac", "tak", "tta", "dsf", "dff")
+    val parts = mutableListOf(ext.uppercase(Locale.ROOT))
+    if (!lossless && size > 0 && duration > 1) parts += "${(size * 8 / duration / 1000).toInt()} kbps"
+    if (rate > 0) {
+        val k = rate / 1000.0
+        parts += (if (k == Math.floor(k)) "${k.toInt()}" else String.format(Locale.ROOT, "%.1f", k)) + " kHz"
+    }
+    when (channels) {
+        1 -> parts += "mono"
+        6 -> parts += "5.1"
+        8 -> parts += "7.1"
+        0, 2 -> {}
+        else -> parts += "$channels ch"
+    }
+    return parts.filter { it.isNotEmpty() }.joinToString(" · ")
+}
