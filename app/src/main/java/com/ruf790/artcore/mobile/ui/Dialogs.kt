@@ -52,6 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.ruf790.artcore.mobile.BuildConfig
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.FAVORITES
+import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.RECENT
 import com.ruf790.artcore.mobile.logic.SortKey
 import com.ruf790.artcore.mobile.logic.fmtTime
 import java.text.DateFormat
@@ -70,15 +73,21 @@ fun DrawerMenu(
             Icon(painterResource(R.drawable.ic_notes), null, tint = Color.White, modifier = Modifier.size(36.dp))
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.app_name), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            val n = model.playlists.sumOf { it.tracks.size }
+            val n = model.playlists.filter { it.id >= 0 }.flatMap { it.tracks }.distinctBy { it.id }.size
             Text(pluralStringResource(R.plurals.tracks_n, n, n), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Section(stringResource(R.string.playlists))
-            model.playlists.forEach { pl ->
+            model.playlists.filter { it.id >= 0 }.forEach { pl ->
                 MenuRow(R.drawable.ic_queue, pl.name, pl.tracks.size.toString(), selected = pl.id == tab) { onPlaylist(pl.id) }
             }
             MenuRow(R.drawable.ic_playlist_add, stringResource(R.string.new_playlist), "") { onNewPlaylist() }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
+            val fav = model.stats.favorites.size
+            MenuRow(R.drawable.ic_star, stringResource(R.string.favorites), if (fav > 0) fav.toString() else "",
+                selected = tab == FAVORITES) { onPlaylist(FAVORITES) }
+            MenuRow(R.drawable.ic_history, stringResource(R.string.recent), "", selected = tab == RECENT) { onPlaylist(RECENT) }
+            MenuRow(R.drawable.ic_trending, stringResource(R.string.most_played), "", selected = tab == MOST_PLAYED) { onPlaylist(MOST_PLAYED) }
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
             MenuRow(R.drawable.ic_folder, stringResource(R.string.add_folder), "") { onAddFolder() }
             MenuRow(R.drawable.ic_add, stringResource(R.string.add_files), "") { onAddFiles() }
@@ -215,7 +224,7 @@ fun PickPlaylistDialog(model: UiModel, except: Int, onPick: (Int) -> Unit, onNew
         title = { Text(stringResource(R.string.add_to_playlist), color = p.text) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                model.playlists.filter { it.id != except }.forEach { pl ->
+                model.playlists.filter { it.id != except && it.id >= 0 }.forEach { pl ->
                     Text(pl.name, color = p.text, fontSize = 16.sp,
                         modifier = Modifier.fillMaxWidth().clickable { onPick(pl.id) }.padding(vertical = 10.dp))
                 }
@@ -234,6 +243,7 @@ fun SettingsDialog(
     onResume: (Boolean) -> Unit, onPauseOnUnplug: (Boolean) -> Unit,
     replayGain: String = "off", onReplayGain: (String) -> Unit = {}, mono: Boolean = false, onMono: (Boolean) -> Unit = {},
     fades: Boolean = true, onFades: (Boolean) -> Unit = {},
+    waveform: Boolean = true, onWaveform: (Boolean) -> Unit = {},
 ) {
     var rg by remember { mutableStateOf(replayGain) }
     val p = LocalPalette.current
@@ -247,6 +257,7 @@ fun SettingsDialog(
                 Choice(stringResource(R.string.theme_light), !dark) { if (dark) onTheme(false) }
                 Choice(stringResource(R.string.theme_dark), dark) { if (!dark) onTheme(true) }
                 Toggle(stringResource(R.string.cover_colors), coverColors, onCoverColors)
+                Toggle(stringResource(R.string.waveform), waveform, onWaveform)
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.playback), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Toggle(stringResource(R.string.resume), resume, onResume)

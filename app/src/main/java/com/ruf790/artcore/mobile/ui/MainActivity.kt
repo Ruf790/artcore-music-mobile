@@ -49,6 +49,10 @@ import com.ruf790.artcore.mobile.engine.Engine
 import com.ruf790.artcore.mobile.lib.Library
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EqSettings
+import com.ruf790.artcore.mobile.logic.FAVORITES
+import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.RECENT
+import com.ruf790.artcore.mobile.logic.isVirtual
 import com.ruf790.artcore.mobile.logic.Track
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -168,13 +172,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** ★ / history are not filled by hand: music goes to the first playlist then. */
+    private fun realPlaylist(id: Int): Int =
+        if (isVirtual(id)) a.library.playlists.value.firstOrNull()?.id ?: 0 else id
+
     private fun addFolder(playlist: Int) {
-        pendingPlaylist = playlist
+        pendingPlaylist = realPlaylist(playlist)
         try { pickFolder.launch(null) } catch (e: Exception) { }
     }
 
     private fun addFiles(playlist: Int) {
-        pendingPlaylist = playlist
+        pendingPlaylist = realPlaylist(playlist)
         try { pickFiles.launch(arrayOf("audio/*", "application/octet-stream")) } catch (e: Exception) { }
     }
 
@@ -188,7 +196,13 @@ class MainActivity : ComponentActivity() {
         val bookmarks by e.bookmarks.collectAsState()
         val eq by e.eq.collectAsState()
         val coverVersion by a.covers.version.collectAsState()
-        val model = UiModel(playlists, state, scan, bookmarks, eq)
+        val stats by lib.stats.collectAsState()
+        val wave by e.wave.collectAsState()
+        // the real playlists, then ★ / recent / most played made from the stats
+        val allLists = remember(playlists, stats) {
+            playlists + listOf(FAVORITES, RECENT, MOST_PLAYED).map { lib.virtual(it, stats, playlists) }
+        }
+        val model = UiModel(allLists, state, scan, bookmarks, eq, stats, wave)
 
         var page by remember { mutableStateOf(Page.LIBRARY) }
         var tab by remember { mutableIntStateOf(a.store.tab) }
@@ -218,7 +232,7 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
 
         LaunchedEffect(playlists.size) {
-            if (playlists.none { it.id == tab }) tab = playlists.firstOrNull()?.id ?: 0
+            if (!isVirtual(tab) && playlists.none { it.id == tab }) tab = playlists.firstOrNull()?.id ?: 0
         }
         LaunchedEffect(tab) { a.store.tab = tab }
         LaunchedEffect(state.status) { if (state.status == com.ruf790.artcore.mobile.logic.Status.PLAY) maybeAskNotifications() }
@@ -233,8 +247,14 @@ class MainActivity : ComponentActivity() {
         val actions = remember { EngineActions(e, lib) }
         val openMenu: () -> Unit = { scope.launch { drawer.open() } }
         val close: (() -> Unit) -> Unit = { f -> scope.launch { drawer.close() }; f() }
-        val pl = playlists.firstOrNull { it.id == tab }
-        val more = listOfNotNull(
+        val pl = allLists.firstOrNull { it.id == tab }
+        val more = if (isVirtual(tab)) listOfNotNull(
+            if (tab != FAVORITES && stats.plays.isNotEmpty()) stringResource(R.string.clear_history) to { lib.clearHistory() } else null,
+            if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.m3u_export) to {
+                exportPlaylist = tab
+                try { exportM3u.launch(pl.name + ".m3u8") } catch (e: Exception) { }
+            } else null,
+        ) else listOfNotNull(
             stringResource(R.string.add_files) to { addFiles(tab) },
             if (pl != null && pl.folders.isNotEmpty()) stringResource(R.string.rescan) to { lib.rescan(tab) } else null,
             if (pl != null && pl.tracks.size > 1) stringResource(R.string.sort) to { sorting = true } else null,
@@ -330,6 +350,7 @@ class MainActivity : ComponentActivity() {
                 replayGain = a.store.replayGain, onReplayGain = { a.store.replayGain = it; e.audioSettingsChanged() },
                 mono = a.store.mono, onMono = { a.store.mono = it; e.audioSettingsChanged() },
                 fades = a.store.fades, onFades = { a.store.fades = it },
+                waveform = a.store.waveform, onWaveform = { a.store.waveform = it; e.waveSettingChanged() },
             )
         }
     }
@@ -359,5 +380,6 @@ private class EngineActions(private val e: Engine, private val lib: Library) : A
     override fun deleteBookmark(b: Bookmark) = e.deleteBookmark(b)
     override fun setEq(s: EqSettings) = e.setEq(s)
     override fun preset(i: Int): EqSettings = e.preset(i)
+    override fun toggleFavorite(t: Track) = lib.toggleFavorite(t.id)
     override val presets: List<String> by lazy { e.presetNames() }
 }

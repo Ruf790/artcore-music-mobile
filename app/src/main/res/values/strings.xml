@@ -101,6 +101,16 @@
     <string name="rg_track">By track</string>
     <string name="rg_album">By album</string>
     <string name="rg_hint">The same loudness for tracks with ReplayGain tags (foobar2000, MusicBrainz Picard and others write them).</string>
+    <string name="favorites">Favourites</string>
+    <string name="recent">Recently played</string>
+    <string name="most_played">Most played</string>
+    <string name="favorite">Add to favourites</string>
+    <string name="unfavorite">Remove from favourites</string>
+    <string name="remove_from_history">Remove from history</string>
+    <string name="clear_history">Clear history</string>
+    <string name="no_favorites">No favourites yet. ☆ in “Now playing” or in a track’s menu adds one.</string>
+    <string name="no_history">Nothing played yet. A track counts after half of it or 4 minutes.</string>
+    <string name="waveform">Waveform instead of the seek bar</string>
     <plurals name="tracks_n">
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>

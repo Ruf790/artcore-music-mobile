@@ -68,6 +68,7 @@ import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EqSettings
 import com.ruf790.artcore.mobile.logic.PlayerState
 import com.ruf790.artcore.mobile.logic.Playlist
+import com.ruf790.artcore.mobile.logic.Stats
 import com.ruf790.artcore.mobile.logic.Track
 
 /** What the screens show (from the engine and the library, or made up in the screenshot test). */
@@ -77,6 +78,8 @@ data class UiModel(
     val scan: Scan? = null,
     val bookmarks: List<Bookmark> = emptyList(),
     val eq: EqSettings = EqSettings(),
+    val stats: Stats = Stats(),
+    val wave: Pair<Long, FloatArray>? = null,
 )
 
 /** The buttons. */
@@ -97,6 +100,7 @@ interface Actions {
     fun deleteBookmark(b: Bookmark) {}
     fun setEq(s: EqSettings) {}
     fun preset(i: Int): EqSettings = EqSettings(true, i)
+    fun toggleFavorite(t: Track) {}
     val presets: List<String> get() = emptyList()
 }
 
@@ -226,6 +230,55 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
             drawRoundRect(p.red, Offset(x0, y - h / 2), Size(x - x0, h), CornerRadius(h / 2))
             drawCircle(p.red, if (dragging >= 0f) r * 1.25f else r, Offset(x, y))
         }
+    }
+}
+
+/**
+ * The seek bar as the track's waveform (SoundCloud style): bars up to the position in the accent colour, the rest grey.
+ * Dragging and tapping work like [SeekBar].
+ */
+@Composable
+fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit,
+            modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    var width by remember { mutableFloatStateOf(1f) }
+    var dragging by remember { mutableFloatStateOf(-1f) }
+    val drag by rememberUpdatedState(onDrag)
+    val seek by rememberUpdatedState(onSeek)
+    val f = (if (dragging >= 0f) dragging else fraction).coerceIn(0f, 1f)
+    val rest = p.text2.copy(alpha = if (p.dark) 0.35f else 0.28f)
+    Canvas(
+        modifier.fillMaxWidth().height(56.dp)
+            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { o -> seek((o.x / width).coerceIn(0f, 1f)) }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> dragging = (o.x / width).coerceIn(0f, 1f); drag(dragging) },
+                    onDragEnd = { seek(dragging); dragging = -1f },
+                    onDragCancel = { dragging = -1f },
+                ) { change, _ ->
+                    dragging = (change.position.x / width).coerceIn(0f, 1f)
+                    drag(dragging)
+                }
+            },
+    ) {
+        val n = bars.size
+        if (n == 0) return@Canvas
+        val step = size.width / n
+        val bw = (step * 0.62f).coerceAtLeast(1f)
+        val mid = size.height / 2
+        val playedX = size.width * f
+        for (i in 0 until n) {
+            val x = i * step + (step - bw) / 2
+            val h = (0.08f + 0.92f * bars[i].coerceIn(0f, 1f)) * size.height
+            drawRoundRect(if (x + bw / 2 <= playedX) p.red else rest, Offset(x, mid - h / 2), Size(bw, h), CornerRadius(bw / 2))
+        }
+        // the place: a thin line while dragging
+        if (dragging >= 0f) drawRect(p.red, Offset(playedX - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
     }
 }
 

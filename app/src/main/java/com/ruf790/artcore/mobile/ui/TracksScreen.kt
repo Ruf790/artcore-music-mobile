@@ -61,7 +61,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ruf790.artcore.mobile.R
+import com.ruf790.artcore.mobile.logic.FAVORITES
 import com.ruf790.artcore.mobile.logic.Group
+import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.RECENT
+import com.ruf790.artcore.mobile.logic.isVirtual
+import com.ruf790.artcore.mobile.logic.matches
 import com.ruf790.artcore.mobile.logic.Status
 import com.ruf790.artcore.mobile.logic.Track
 import com.ruf790.artcore.mobile.logic.filterGroups
@@ -79,6 +84,10 @@ private sealed class Line {
 private fun lines(model: UiModel, tab: Int, query: String): List<Line> {
     val pl = model.playlists.firstOrNull { it.id == tab } ?: return emptyList()
     val out = mutableListOf<Line>()
+    if (isVirtual(tab)) {                           // ★ / history: one flat list, no album headers
+        pl.tracks.filter { matches(it, query) }.forEach { out += Line.Item("t${it.id}", it) }
+        return out
+    }
     filterGroups(groups(pl.tracks), query).forEachIndexed { i, g ->
         out += Line.Head("g$i", g)
         g.tracks.forEach { t -> out += Line.Item("t${t.id}", t) }
@@ -108,12 +117,13 @@ fun TracksScreen(
     val st = model.state
     Column(Modifier.fillMaxSize().background(p.bg)) {
         StatusBarStrip()
-        RedHeader(stringResource(R.string.app_name), onMenu) {
+        val virtualName = if (isVirtual(tab)) model.playlists.firstOrNull { it.id == tab }?.name else null
+        RedHeader(virtualName ?: stringResource(R.string.app_name), onMenu) {
             HeaderIcon(R.drawable.ic_add, stringResource(R.string.add_folder), onClick = onAddFolder)
             Overflow(overflow)
         }
-        val items = model.playlists
-        if (items.size > 1) {
+        val items = model.playlists.filter { it.id >= 0 }
+        if (items.size > 1 && !isVirtual(tab)) {
             val sel = items.indexOfFirst { it.id == tab }.coerceAtLeast(0)
             PrimaryScrollableTabRow(
                 selectedTabIndex = sel,
@@ -137,7 +147,7 @@ fun TracksScreen(
             }
         }
         model.scan?.let { ScanBanner(it.folder, it.found) }
-        val pl = items.firstOrNull { it.id == tab }
+        val pl = model.playlists.firstOrNull { it.id == tab }
         if (pl != null && pl.tracks.isNotEmpty()) {
             SearchField(query, onQuery)
             Text(pluralStringResource(R.plurals.tracks_n, pl.tracks.size, pl.tracks.size) + " · " + fmtTime(pl.duration),
@@ -169,6 +179,9 @@ fun TracksScreen(
             if (list.isEmpty()) {
                 if (query.isNotBlank()) {
                     Text(stringResource(R.string.no_results), color = p.text2, modifier = Modifier.align(Alignment.Center))
+                } else if (isVirtual(tab)) {
+                    Text(stringResource(if (tab == FAVORITES) R.string.no_favorites else R.string.no_history), color = p.text2,
+                        textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(32.dp))
                 } else if (model.scan == null) {
                     EmptyPlaylist(onAddFolder, Modifier.align(Alignment.Center))
                 }
@@ -178,15 +191,25 @@ fun TracksScreen(
                 items(list, key = { when (it) { is Line.Head -> it.key; is Line.Item -> it.key } }) { r ->
                     when (r) {
                         is Line.Head -> GroupHead(r.group)
-                        is Line.Item -> TrackRow(r.track, covers,
-                            playing = playingId == r.track.id,
-                            paused = st.status == Status.PAUSE,
-                            onClick = { actions.play(tab, r.track.id) },
-                            menu = listOf(
-                                stringResource(R.string.play_next) to { actions.playNext(r.track) },
-                                stringResource(R.string.add_to_playlist) to { onAddToPlaylist(r.track) },
-                                stringResource(R.string.remove_from_playlist) to { actions.remove(tab, r.track.id) },
-                            ))
+                        is Line.Item -> {
+                            val fav = r.track.id in model.stats.favorites
+                            TrackRow(r.track, covers,
+                                playing = playingId == r.track.id,
+                                paused = st.status == Status.PAUSE,
+                                onClick = { actions.play(tab, r.track.id) },
+                                trailing = if (tab == MOST_PLAYED) "×" + (model.stats.plays[r.track.id]?.count ?: 0) else null,
+                                favorite = fav,
+                                menu = listOfNotNull(
+                                    stringResource(R.string.play_next) to { actions.playNext(r.track) },
+                                    stringResource(if (fav) R.string.unfavorite else R.string.favorite) to { actions.toggleFavorite(r.track) },
+                                    stringResource(R.string.add_to_playlist) to { onAddToPlaylist(r.track) },
+                                    when (tab) {
+                                        FAVORITES -> null
+                                        RECENT, MOST_PLAYED -> stringResource(R.string.remove_from_history) to { actions.remove(tab, r.track.id) }
+                                        else -> stringResource(R.string.remove_from_playlist) to { actions.remove(tab, r.track.id) }
+                                    },
+                                ))
+                        }
                     }
                 }
             }
@@ -273,7 +296,7 @@ private fun GroupHead(g: Group) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackRow(t: Track, covers: Covers, playing: Boolean, paused: Boolean, onClick: () -> Unit,
-                     menu: List<Pair<String, () -> Unit>>) {
+                     menu: List<Pair<String, () -> Unit>>, trailing: String? = null, favorite: Boolean = false) {
     val p = LocalPalette.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -290,8 +313,14 @@ private fun TrackRow(t: Track, covers: Covers, playing: Boolean, paused: Boolean
                         Text(sub, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                if (favorite) {
+                    Icon(painterResource(R.drawable.ic_star), stringResource(R.string.favorite), tint = p.red,
+                        modifier = Modifier.padding(end = 8.dp).size(16.dp))
+                }
                 if (playing) {
                     Equalizer(!paused, p.red)
+                } else if (trailing != null) {
+                    Text(trailing, color = p.red, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 } else if (t.duration > 0) {
                     Text(fmtTime(t.duration), color = p.text2, fontSize = 13.sp)
                 }

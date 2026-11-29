@@ -101,6 +101,16 @@
     <string name="rg_track">По трекам</string>
     <string name="rg_album">По альбомам</string>
     <string name="rg_hint">Одинаковая громкость треков с тегами ReplayGain (их пишут foobar2000, MusicBrainz Picard и другие).</string>
+    <string name="favorites">Избранное</string>
+    <string name="recent">Недавно играло</string>
+    <string name="most_played">Чаще всего</string>
+    <string name="favorite">В избранное</string>
+    <string name="unfavorite">Убрать из избранного</string>
+    <string name="remove_from_history">Убрать из истории</string>
+    <string name="clear_history">Очистить историю</string>
+    <string name="no_favorites">В избранном пока пусто. Добавить трек можно ☆ в «Сейчас играет» или в меню трека.</string>
+    <string name="no_history">Пока ничего не играло. Трек засчитывается после половины или 4 минут.</string>
+    <string name="waveform">Волна вместо полоски перемотки</string>
     <plurals name="tracks_n">
         <item quantity="one">%1$d трек</item>
         <item quantity="few">%1$d трека</item>
