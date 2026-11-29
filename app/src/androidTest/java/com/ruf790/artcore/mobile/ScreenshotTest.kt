@@ -31,6 +31,8 @@ import com.ruf790.artcore.mobile.ui.Actions
 import com.ruf790.artcore.mobile.ui.ArtTheme
 import com.ruf790.artcore.mobile.ui.BookmarksScreen
 import com.ruf790.artcore.mobile.ui.Covers
+import com.ruf790.artcore.mobile.ui.EditorScreen
+import com.ruf790.artcore.mobile.ui.SpeedDialog
 import com.ruf790.artcore.mobile.ui.EqualizerScreen
 import com.ruf790.artcore.mobile.ui.NowPlayingScreen
 import com.ruf790.artcore.mobile.ui.TracksScreen
@@ -164,6 +166,18 @@ class ScreenshotTest {
         BookmarksScreen(model(loose[1], null, 10, "").bookmarks, none) {}
     }
 
+    private fun editor(dark: Boolean, ru: Boolean) = shoot("editor", dark, ru) {
+        EditorScreen(playlists[0], {}, {})
+    }
+
+    private fun speed(dark: Boolean, ru: Boolean) = shoot("speed", dark, ru) {
+        NowPlayingScreen(model(mutilate[0], mutilate[1], 1, "FLAC · 44.1 kHz").let { it.copy(state = it.state.copy(speed = 1.25f)) },
+            covers, { 60.0 }, none, {}, {}, {}, coverColors = true)
+        SpeedDialog(1.25f, {}, {})
+    }
+
+    @Test fun editorLightRu() = editor(false, true)
+    @Test fun speedLightRu() = speed(false, true)
     @Test fun tracksLightRu() = tracks(false, true)
     @Test fun tracksDarkRu() = tracks(true, true)
     @Test fun tracksLightEn() = tracks(false, false)

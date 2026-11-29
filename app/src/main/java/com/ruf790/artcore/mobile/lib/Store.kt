@@ -37,6 +37,25 @@ class Store(context: Context) {
         get() = sp.getBoolean("pause_unplug", true)
         set(v) = put("pause_unplug", v)
 
+    /** ReplayGain: "off" | "track" | "album". */
+    var replayGain: String
+        get() = str("replay_gain", "off")
+        set(v) = put("replay_gain", v)
+
+    /** Both channels mixed into one (one earbud). */
+    var mono: Boolean
+        get() = sp.getBoolean("mono", false)
+        set(v) = put("mono", v)
+
+    /** A short fade on pause / resume / a new track. */
+    var fades: Boolean
+        get() = sp.getBoolean("fades", true)
+        set(v) = put("fades", v)
+
+    var speed: Float
+        get() = sp.getFloat("speed", 1f)
+        set(v) = sp.edit().putFloat("speed", v).apply()
+
     var shuffle: Boolean
         get() = sp.getBoolean("shuffle", false)
         set(v) = put("shuffle", v)

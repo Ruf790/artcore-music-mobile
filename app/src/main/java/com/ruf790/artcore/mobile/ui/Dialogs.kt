@@ -2,6 +2,7 @@ package com.ruf790.artcore.mobile.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalDrawerSheet
@@ -47,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.ruf790.artcore.mobile.BuildConfig
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Bookmark
+import com.ruf790.artcore.mobile.logic.SortKey
 import com.ruf790.artcore.mobile.logic.fmtTime
 import java.text.DateFormat
 import java.util.Date
@@ -226,7 +232,10 @@ fun SettingsDialog(
     dark: Boolean, language: String, coverColors: Boolean, resume: Boolean, pauseOnUnplug: Boolean,
     onDismiss: () -> Unit, onTheme: (Boolean) -> Unit, onLanguage: (String) -> Unit, onCoverColors: (Boolean) -> Unit,
     onResume: (Boolean) -> Unit, onPauseOnUnplug: (Boolean) -> Unit,
+    replayGain: String = "off", onReplayGain: (String) -> Unit = {}, mono: Boolean = false, onMono: (Boolean) -> Unit = {},
+    fades: Boolean = true, onFades: (Boolean) -> Unit = {},
 ) {
+    var rg by remember { mutableStateOf(replayGain) }
     val p = LocalPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -242,6 +251,14 @@ fun SettingsDialog(
                 Text(stringResource(R.string.playback), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Toggle(stringResource(R.string.resume), resume, onResume)
                 Toggle(stringResource(R.string.pause_unplug), pauseOnUnplug, onPauseOnUnplug)
+                Toggle(stringResource(R.string.fades), fades, onFades)
+                Toggle(stringResource(R.string.mono), mono, onMono)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.replay_gain), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Choice(stringResource(R.string.rg_off), rg == "off") { rg = "off"; onReplayGain("off") }
+                Choice(stringResource(R.string.rg_track), rg == "track") { rg = "track"; onReplayGain("track") }
+                Choice(stringResource(R.string.rg_album), rg == "album") { rg = "album"; onReplayGain("album") }
+                Text(stringResource(R.string.rg_hint), color = p.text2, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.language), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Choice(stringResource(R.string.lang_system), language.isEmpty()) { if (language.isNotEmpty()) onLanguage("") }
@@ -295,5 +312,76 @@ fun AboutDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+    )
+}
+
+/** The speed: 0.5×…2×, the pitch stays. */
+@Composable
+fun SpeedDialog(speed: Float, onSpeed: (Float) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    var v by remember { mutableStateOf(speed) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.speed), color = p.text) },
+        text = {
+            Column {
+                Text(String.format(java.util.Locale.ROOT, "%.2f×", v), color = p.red, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                Slider(value = v, onValueChange = { v = Math.round(it * 20) / 20f; onSpeed(v) }, valueRange = 0.5f..2f,
+                    colors = SliderDefaults.colors(thumbColor = p.red, activeTrackColor = p.red, inactiveTrackColor = p.line))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf(0.75f, 1f, 1.25f, 1.5f).forEach { s ->
+                        TextButton(onClick = { v = s; onSpeed(s) }) {
+                            Text(String.format(java.util.Locale.ROOT, "%.2f", s).trimEnd('0').trimEnd('.') + "×",
+                                color = if (v == s) p.red else p.text)
+                        }
+                    }
+                }
+                Text(stringResource(R.string.speed_hint), color = p.text2, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+    )
+}
+
+/** Sort the playlist by … (and the reverse order). */
+@Composable
+fun SortDialog(onSort: (SortKey, Boolean) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    var desc by remember { mutableStateOf(false) }
+    val keys = listOf(
+        SortKey.PATH to R.string.sort_path, SortKey.TITLE to R.string.sort_title, SortKey.ARTIST to R.string.sort_artist,
+        SortKey.ALBUM to R.string.sort_album, SortKey.DURATION to R.string.sort_duration, SortKey.FILE to R.string.sort_file,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.sort), color = p.text) },
+        text = {
+            Column {
+                keys.forEach { (k, label) ->
+                    Text(stringResource(label), color = p.text, fontSize = 16.sp,
+                        modifier = Modifier.fillMaxWidth().clickable { onSort(k, desc) }.padding(vertical = 10.dp))
+                }
+                Row(Modifier.fillMaxWidth().clickable { desc = !desc }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = desc, onCheckedChange = { desc = it }, colors = CheckboxDefaults.colors(checkedColor = p.red))
+                    Text(stringResource(R.string.sort_reverse), color = p.text, fontSize = 15.sp)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
+    )
+}
+
+/** A short message with OK (the result of an .m3u import). */
+@Composable
+fun InfoDialog(text: String, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        text = { Text(text, color = p.text) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok), color = p.red) } },
     )
 }

@@ -74,6 +74,9 @@ fun sleepFade(leftMs: Long): Float = when {
 
 const val FADE_MS = 20_000L
 
+/** The short fade of pause / resume / a new track. */
+const val FADE_SHORT = 300L
+
 /** "Prev": within the first 3 seconds the previous track, later the start of this one. */
 fun prevRestarts(positionSec: Double): Boolean = positionSec > 3.0
 

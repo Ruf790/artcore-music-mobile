@@ -7,6 +7,10 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.ruf790.artcore.mobile.engine.Vlc
 import com.ruf790.artcore.mobile.logic.Track
+import com.ruf790.artcore.mobile.logic.cueTracks
+import com.ruf790.artcore.mobile.logic.decodeText
+import com.ruf790.artcore.mobile.logic.matchCueFile
+import com.ruf790.artcore.mobile.logic.parseCue
 import com.ruf790.artcore.mobile.logic.extOf
 import com.ruf790.artcore.mobile.logic.guessFromName
 import com.ruf790.artcore.mobile.logic.isAudio
@@ -62,8 +66,31 @@ class Scanner(private val ctx: Context) {
             } ?: ""
             val audio = items.filter { it.mime != DocumentsContract.Document.MIME_TYPE_DIR && isAudio(it.name) }
             if (audio.isNotEmpty()) progress(out.size, path)
+            // CUE sheets first: the album file becomes its tracks and is not added once more as a whole
+            val cues = items.filter { extOf(it.name) == "cue" && it.size in 1..512 * 1024 }
+            val used = HashSet<String>()
+            for (c in cues) {
+                if (cancelled()) return
+                val sheet = try {
+                    ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, c.docId))
+                        ?.use { parseCue(decodeText(it.readBytes())) }
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                for (cf in sheet.files) {
+                    val free = audio.map { it.name }.filter { it !in used }
+                    val match = matchCueFile(cf.name, free, sheet.files.size == 1 && cues.size == 1) ?: continue
+                    if (cf.tracks.isEmpty()) continue
+                    val a = audio.first { it.name == match }
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, a.docId)
+                    val whole = read(uri, a.name, a.size, path, cover, tree.toString())
+                    out += cueTracks(sheet, cf, whole)
+                    used += match
+                }
+            }
             for (a in audio) {
                 if (cancelled()) return
+                if (a.name in used) continue
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, a.docId)
                 out += read(uri, a.name, a.size, path, cover, tree.toString())
                 if (out.size % 10 == 0) progress(out.size, path)
@@ -139,7 +166,7 @@ class Scanner(private val ctx: Context) {
         return Track(
             id = trackId(u), uri = u, title = title, artist = artist, album = album, year = year, number = number,
             duration = duration, folder = folder, ext = extOf(name), size = size,
-            art = if (embedded) "e" else cover, source = source,
+            art = if (embedded) "e" else cover, source = source, name = name,
         )
     }
 

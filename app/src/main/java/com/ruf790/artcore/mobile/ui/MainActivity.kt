@@ -53,7 +53,7 @@ import com.ruf790.artcore.mobile.logic.Track
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class Page { LIBRARY, NOW, EQ, BOOKMARKS }
+private enum class Page { LIBRARY, NOW, EQ, BOOKMARKS, EDIT }
 
 class MainActivity : ComponentActivity() {
 
@@ -67,6 +67,47 @@ class MainActivity : ComponentActivity() {
         if (uris.isNotEmpty()) a.library.addFiles(pendingPlaylist, uris)
     }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** The result of an .m3u import, shown in a dialog. */
+    private val info = mutableStateOf<String?>(null)
+    private var exportPlaylist = 0
+    private val exportM3u = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = a.library.m3uOf(exportPlaylist)
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val ok = try {
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+            } catch (e: Exception) {
+                false
+            }
+            info.value = getString(if (ok) R.string.m3u_saved else R.string.m3u_failed)
+        }
+    }
+    private val importM3u = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val (name, text) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val n = com.ruf790.artcore.mobile.logic.fileNameOf(uri.toString()).ifEmpty { "playlist.m3u" }
+                    n to contentResolver.openInputStream(uri)?.use { com.ruf790.artcore.mobile.logic.decodeText(it.readBytes()) }
+                } catch (e: Exception) {
+                    "" to null
+                }
+            }
+            if (text == null) {
+                info.value = getString(R.string.m3u_failed)
+                return@launch
+            }
+            val (id, found, missing) = a.library.importM3u(name, text)
+            a.store.tab = id
+            pendingTab = id
+            info.value = getString(R.string.m3u_imported, found, missing)
+        }
+    }
+    private val pendingTabState = mutableStateOf<Int?>(null)
+    private var pendingTab: Int?
+        get() = pendingTabState.value
+        set(v) { pendingTabState.value = v }
 
     /** The language from the settings (or the phone's). */
     override fun attachBaseContext(base: Context) {
@@ -159,6 +200,18 @@ class MainActivity : ComponentActivity() {
         var deleting by remember { mutableStateOf<Int?>(null) }
         var addTo by remember { mutableStateOf<Track?>(null) }
         var coverColors by remember { mutableStateOf(a.store.coverColors) }
+        var sorting by remember { mutableStateOf(false) }
+        var speedOpen by remember { mutableStateOf(false) }
+        val infoText by info
+        val jump by pendingTabState
+        LaunchedEffect(jump, playlists.size) {
+            val j = jump
+            if (j != null && playlists.any { it.id == j }) {
+                tab = j
+                page = Page.LIBRARY
+                pendingTab = null
+            }
+        }
         val wide = LocalConfiguration.current.screenWidthDp >= 840
         val pal = LocalPalette.current
         val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -184,6 +237,13 @@ class MainActivity : ComponentActivity() {
         val more = listOfNotNull(
             stringResource(R.string.add_files) to { addFiles(tab) },
             if (pl != null && pl.folders.isNotEmpty()) stringResource(R.string.rescan) to { lib.rescan(tab) } else null,
+            if (pl != null && pl.tracks.size > 1) stringResource(R.string.sort) to { sorting = true } else null,
+            if (pl != null && pl.tracks.size > 1) stringResource(R.string.reorder) to { page = Page.EDIT } else null,
+            stringResource(R.string.m3u_import) to { try { importM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "*/*")) } catch (e: Exception) { } },
+            if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.m3u_export) to {
+                exportPlaylist = tab
+                try { exportM3u.launch(pl.name + ".m3u8") } catch (e: Exception) { }
+            } else null,
             stringResource(R.string.rename_playlist) to { naming = tab to (pl?.name ?: "") },
             stringResource(R.string.clear_playlist) to { e.dropPlaylist(tab); lib.clear(tab) },
             stringResource(R.string.delete_playlist) to { deleting = tab },
@@ -213,21 +273,26 @@ class MainActivity : ComponentActivity() {
             when {
                 page == Page.EQ -> EqualizerScreen(eq, actions) { page = if (!wide && state.track != null) Page.NOW else Page.LIBRARY }
                 page == Page.BOOKMARKS -> BookmarksScreen(bookmarks, actions) { page = Page.LIBRARY }
+                page == Page.EDIT && pl != null -> EditorScreen(pl, onDone = { ids -> lib.reorder(pl.id, ids); page = Page.LIBRARY },
+                    onCancel = { page = Page.LIBRARY })
                 wide -> Row(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(0.42f).fillMaxHeight()) { library(false) }
                     Spacer(Modifier.width(1.dp).fillMaxHeight().background(pal.line))
                     Box(Modifier.weight(0.58f).fillMaxHeight()) {
                         NowPlayingScreen(model, covers, e::position, actions, openMenu, { page = Page.EQ }, { sleep = true },
-                            compact = true, coverColors = coverColors)
+                            compact = true, coverColors = coverColors, onSpeed = { speedOpen = true })
                     }
                 }
                 page == Page.NOW -> NowPlayingScreen(model, covers, e::position, actions, { page = Page.LIBRARY },
-                    { page = Page.EQ }, { sleep = true }, coverColors = coverColors)
+                    { page = Page.EQ }, { sleep = true }, coverColors = coverColors, onSpeed = { speedOpen = true })
                 else -> library(true)
             }
         }
 
         if (about) AboutDialog { about = false }
+        infoText?.let { InfoDialog(it) { info.value = null } }
+        if (speedOpen) SpeedDialog(state.speed, onSpeed = { e.setSpeed(it) }, onDismiss = { speedOpen = false })
+        if (sorting) SortDialog(onSort = { k, d -> lib.sort(tab, k, d); sorting = false }, onDismiss = { sorting = false })
         if (sleep) {
             SleepDialog(active = state.sleepAt > 0 || state.sleepEndOfTrack,
                 onMinutes = { e.sleepIn(it); sleep = false }, onEndOfTrack = { e.sleepAtEndOfTrack(); sleep = false },
@@ -262,6 +327,9 @@ class MainActivity : ComponentActivity() {
                 onLanguage = { settings = false; onLanguage(it) },
                 onCoverColors = { coverColors = it; a.store.coverColors = it },
                 onResume = { a.store.resume = it }, onPauseOnUnplug = { a.store.pauseOnUnplug = it },
+                replayGain = a.store.replayGain, onReplayGain = { a.store.replayGain = it; e.audioSettingsChanged() },
+                mono = a.store.mono, onMono = { a.store.mono = it; e.audioSettingsChanged() },
+                fades = a.store.fades, onFades = { a.store.fades = it },
             )
         }
     }

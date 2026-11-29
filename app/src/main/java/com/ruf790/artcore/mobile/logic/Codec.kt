@@ -9,6 +9,11 @@ object Codec {
         .put("id", t.id).put("uri", t.uri).put("title", t.title).put("artist", t.artist).put("album", t.album)
         .put("year", t.year).put("n", t.number).put("dur", t.duration).put("folder", t.folder).put("ext", t.ext)
         .put("size", t.size).put("art", t.art).put("src", t.source)
+        .apply {
+            if (t.name.isNotEmpty()) put("name", t.name)
+            if (t.start > 0) put("start", t.start)
+            if (t.end > 0) put("end", t.end)
+        }
 
     fun track(o: JSONObject): Track {
         val uri = o.getString("uri")
@@ -17,6 +22,7 @@ object Codec {
             album = o.optString("album"), year = o.optString("year"), number = o.optInt("n"),
             duration = o.optDouble("dur", 0.0).let { if (it.isNaN()) 0.0 else it }, folder = o.optString("folder"),
             ext = o.optString("ext"), size = o.optLong("size"), art = o.optString("art"), source = o.optString("src"),
+            name = o.optString("name"), start = o.optDouble("start", 0.0), end = o.optDouble("end", 0.0),
         )
     }
 
