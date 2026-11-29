@@ -62,6 +62,7 @@ fun NowPlayingScreen(
     onSleep: () -> Unit,
     compact: Boolean = false,
     coverColors: Boolean = false,
+    onSpeed: () -> Unit = {},
 ) {
     val base = LocalPalette.current
     val track = model.state.track
@@ -78,7 +79,7 @@ fun NowPlayingScreen(
         coverBg = lerp(base.coverBg, red, tint * 1.4f),
     )
     CompositionLocalProvider(LocalPalette provides tinted) {
-        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact)
+        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact, onSpeed)
     }
 }
 
@@ -92,6 +93,7 @@ private fun NowPlayingBody(
     onEq: () -> Unit,
     onSleep: () -> Unit,
     compact: Boolean,
+    onSpeed: () -> Unit,
 ) {
     val p = LocalPalette.current
     val st = model.state
@@ -149,6 +151,11 @@ private fun NowPlayingBody(
                 Text(where, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 SleepChip(st.sleepAt, st.sleepEndOfTrack, onSleep)
+                // the speed: "1.25×" (always there: a tap opens it)
+                Text(String.format(java.util.Locale.ROOT, "%.2f", st.speed).trimEnd('0').trimEnd('.') + "×",
+                    color = if (st.speed != 1f) p.red else p.text2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onSpeed)
+                        .padding(horizontal = 8.dp, vertical = 6.dp))
                 RoundButton(R.drawable.ic_bookmark, stringResource(R.string.add_bookmark), 36.dp, Color.Transparent,
                     p.text2, 20.dp) { actions.addBookmark() }
             }

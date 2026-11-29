@@ -6,7 +6,12 @@ import android.net.Uri
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Codec
 import com.ruf790.artcore.mobile.logic.Playlist
+import com.ruf790.artcore.mobile.logic.SortKey
 import com.ruf790.artcore.mobile.logic.Track
+import com.ruf790.artcore.mobile.logic.exportM3u
+import com.ruf790.artcore.mobile.logic.matchM3u
+import com.ruf790.artcore.mobile.logic.parseM3u
+import com.ruf790.artcore.mobile.logic.sortTracks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +93,37 @@ class Library(private val ctx: Context) {
                 p.copy(tracks = p.tracks + tracks.filter { it.id !in have })
             }
         }
+    }
+
+    fun sort(id: Int, key: SortKey, descending: Boolean) = update { l ->
+        l.map { if (it.id == id) it.copy(tracks = sortTracks(it.tracks, key, descending)) else it }
+    }
+
+    /** The order from the playlist editor (drag and drop): [ids] in the new order. */
+    fun reorder(id: Int, ids: List<Long>) = update { l ->
+        l.map { p ->
+            if (p.id != id) p else {
+                val byId = p.tracks.associateBy { it.id }
+                val ordered = ids.mapNotNull { byId[it] }
+                val set = ids.toHashSet()
+                val rest = p.tracks.filter { it.id !in set }      // added while editing
+                p.copy(tracks = ordered + rest)
+            }
+        }
+    }
+
+    fun m3uOf(id: Int): String = exportM3u(playlist(id)?.tracks ?: emptyList())
+
+    /**
+     * An .m3u becomes a new playlist with the tracks of the library it names (the files must be in an added folder:
+     * Android gives no access to the paths of the list by themselves). Returns (playlist id, found, not found).
+     */
+    fun importM3u(name: String, text: String): Triple<Int, Int, Int> {
+        val all = _playlists.value.flatMap { it.tracks }.distinctBy { it.id }
+        val (found, missing) = matchM3u(parseM3u(text), all)
+        val id = create(name.substringBeforeLast('.').ifBlank { ctx.getString(R.string.new_playlist) })
+        add(id, found)
+        return Triple(id, found.size, missing)
     }
 
     /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */

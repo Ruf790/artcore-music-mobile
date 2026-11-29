@@ -17,6 +17,7 @@ import com.ruf790.artcore.mobile.lib.Library
 import com.ruf790.artcore.mobile.lib.Store
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EQ_BANDS
+import com.ruf790.artcore.mobile.logic.FADE_SHORT
 import com.ruf790.artcore.mobile.logic.EqSettings
 import com.ruf790.artcore.mobile.logic.PlayerState
 import com.ruf790.artcore.mobile.logic.Queue
@@ -48,7 +49,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val _state = MutableStateFlow(PlayerState(shuffle = store.shuffle, repeat = store.repeat))
+    private val _state = MutableStateFlow(PlayerState(shuffle = store.shuffle, repeat = store.repeat, speed = store.speed))
     val state: StateFlow<PlayerState> = _state
     private val _eq = MutableStateFlow(store.eq)
     val eq: StateFlow<EqSettings> = _eq
@@ -82,7 +83,8 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     fun position(): Double {
         val p = mp
         if (!loaded || p == null) return pendingStart
-        return p.getTime().coerceAtLeast(0L) / 1000.0
+        val off = _state.value.track?.start ?: 0.0
+        return (p.getTime().coerceAtLeast(0L) / 1000.0 - off).coerceAtLeast(0.0)
     }
 
     /** Play [trackId] of a playlist; [startAt] null — from the start (or where a long track was left). */
@@ -124,17 +126,95 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     fun pause() {
         val p = mp ?: return
         if (_state.value.status != Status.PLAY) return
-        p.pause()
         set(Status.PAUSE)
         savePosition()
+        if (store.fades) {
+            fade(0f, FADE_SHORT) {
+                if (_state.value.status == Status.PAUSE) p.pause()
+                fadeFactor = 1f
+                applyVolume()
+            }
+        } else {
+            p.pause()
+        }
     }
 
     private fun resume() {
         val p = mp ?: return
         if (!requestFocus()) return
+        if (store.fades) {
+            fadeJob?.cancel()
+            fadeFactor = 0f
+            applyVolume()
+        }
         p.play()
         set(Status.PLAY)
+        if (store.fades) fade(1f, FADE_SHORT)
         onStarted?.invoke()
+    }
+
+    // ---- speed, fades, audio settings ----------------------------------------------------------------------
+
+    /** 0.5…2.0, the pitch stays (VLC's time stretching). */
+    fun setSpeed(v: Float) {
+        val f = (Math.round(v.coerceIn(0.5f, 2f) * 20) / 20f)
+        store.speed = f
+        _state.value = _state.value.copy(speed = f)
+        try { mp?.setRate(f) } catch (e: Throwable) { }
+    }
+
+    private var fadeFactor = 1f
+    private var fadeJob: kotlinx.coroutines.Job? = null
+
+    /** The volume to [target] in [ms], then [done]. */
+    private fun fade(target: Float, ms: Long, done: () -> Unit = {}) {
+        fadeJob?.cancel()
+        val from = fadeFactor
+        fadeJob = scope.launch {
+            val steps = (ms / 20).coerceAtLeast(1)
+            for (i in 1..steps) {
+                fadeFactor = from + (target - from) * i / steps
+                applyVolume()
+                delay(20)
+            }
+            fadeFactor = target
+            applyVolume()
+            done()
+        }
+    }
+
+    private var audioDirty = false
+
+    /** ReplayGain or mono changed: a new libVLC; the track goes on from the same place. */
+    fun audioSettingsChanged() {
+        if (library.busy) {               // the scanner may be using libVLC: at the next track
+            audioDirty = true
+            return
+        }
+        rebuild()
+    }
+
+    private fun rebuild() {
+        audioDirty = false
+        val st = _state.value
+        val t = st.track
+        val pos = position()
+        val wasPlaying = st.status == Status.PLAY && loaded
+        val wasLoaded = loaded
+        try { mp?.stop() } catch (e: Throwable) { }
+        try { mp?.release() } catch (e: Throwable) { }
+        mp = null
+        media?.release()
+        media = null
+        loaded = false
+        Vlc.reset()
+        if (t != null && wasLoaded) {
+            if (wasPlaying) {
+                load(t, pos)
+            } else {
+                pendingStart = pos
+            }
+        }
     }
 
     fun stop() {
@@ -183,7 +263,8 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             emitTime()
             return
         }
-        p.setTime((sec * 1000).toLong().coerceAtLeast(0L))
+        val off = _state.value.track?.start ?: 0.0
+        p.setTime(((off + sec.coerceAtLeast(0.0)) * 1000).toLong())
         emitTime()
     }
 
@@ -316,6 +397,14 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private fun load(t: Track, startAt: Double?) {
         if (!requestFocus()) return
         savePosition()
+        if (audioDirty && !library.busy) {
+            audioDirty = false
+            try { mp?.release() } catch (e: Throwable) { }
+            mp = null
+            media?.release()
+            media = null
+            Vlc.reset()
+        }
         val p = player()
         val m = try {
             val fd = ctx.contentResolver.openFileDescriptor(Uri.parse(t.uri), "r")
@@ -323,6 +412,9 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             val old = pfd
             pfd = fd
             val nm = Media(Vlc.get(ctx), fd.fileDescriptor)
+            // a track of a CUE sheet: only its part of the file
+            if (t.start > 0) nm.addOption(":start-time=" + String.format(java.util.Locale.ROOT, "%.3f", t.start))
+            if (t.end > 0) nm.addOption(":stop-time=" + String.format(java.util.Locale.ROOT, "%.3f", t.end))
             main.postDelayed({ try { old?.close() } catch (e: Exception) { } }, 2000)
             nm
         } catch (e: Exception) {
@@ -333,11 +425,20 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         media?.release()
         media = m
         applyEq()
+        if (store.fades) {
+            fadeJob?.cancel()
+            fadeFactor = 0f
+        }
+        applyVolume()
         p.play()
+        try { p.setRate(store.speed) } catch (e: Throwable) { }
+        if (store.fades) fade(1f, FADE_SHORT)
         loaded = true
         val start = startAt ?: if (remembersPosition(t.duration)) positions[t.id] ?: 0.0 else 0.0
         pendingStart = 0.0
-        if (start > 1.0) main.postDelayed({ if (_state.value.track?.id == t.id) p.setTime((start * 1000).toLong()) }, 250)
+        if (start > 1.0) main.postDelayed({
+            if (_state.value.track?.id == t.id) p.setTime(((t.start + start) * 1000).toLong())
+        }, 250)
         val idx = tracks.indexOfFirst { it.id == t.id }
         _state.value = _state.value.copy(status = Status.PLAY, track = t, duration = t.duration,
             index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "",
@@ -392,7 +493,9 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             }
             MediaPlayer.Event.EncounteredError -> main.post { _state.value.track?.let { onError(it) } }
             MediaPlayer.Event.LengthChanged -> {
-                val d = e.getLengthChanged() / 1000.0
+                val t = _state.value.track
+                if (t != null && t.end > 0) return              // a CUE track: its length is known
+                val d = e.getLengthChanged() / 1000.0 - (t?.start ?: 0.0)
                 if (d > 0 && kotlin.math.abs(d - _state.value.duration) > 0.5) _state.value = _state.value.copy(duration = d)
             }
             MediaPlayer.Event.Playing -> {
@@ -477,7 +580,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
 
     private fun applyVolume() {
         try {
-            mp?.setVolume((100 * volumeFactor).toInt().coerceIn(0, 100))
+            mp?.setVolume((100 * volumeFactor * fadeFactor).toInt().coerceIn(0, 100))
         } catch (e: Throwable) {
         }
     }

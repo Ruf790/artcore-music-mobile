@@ -285,7 +285,7 @@ private fun TrackRow(t: Track, covers: Covers, playing: Boolean, paused: Boolean
                     Text(t.title, color = if (playing) p.red else p.text, fontSize = 16.sp,
                         fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    val sub = listOf(t.artist, t.ext.uppercase()).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val sub = listOf(t.artist, t.ext.uppercase() + if (t.cue) " · CUE" else "").filter { it.isNotEmpty() }.joinToString(" · ")
                     if (sub.isNotEmpty()) {
                         Text(sub, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

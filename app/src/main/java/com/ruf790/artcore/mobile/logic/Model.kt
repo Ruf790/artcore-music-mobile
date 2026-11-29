@@ -20,7 +20,15 @@ data class Track(
     val size: Long = 0,
     val art: String = "",
     val source: String = "",          // the folder (tree uri) the track was added from; "" for single files
-)
+    val name: String = "",            // the file name, "01 - Mutilate.flac" (1.1.0; older entries: from the uri)
+    val start: Double = 0.0,          // a track of a CUE sheet: where it starts in the file, seconds
+    val end: Double = 0.0,            // … and ends (0 — the end of the file)
+) {
+    val cue: Boolean get() = start > 0.0 || end > 0.0
+    val fileName: String get() = name.ifEmpty { fileNameOf(uri) }
+    /** "Music/Angerfist/2008 - Mutilate/01 - Mutilate.flac" (for .m3u). */
+    val path: String get() = if (folder.isEmpty()) fileName else "$folder/$fileName"
+}
 
 /** A playlist (a tab), the folders it was filled from (for "Rescan"). */
 data class Playlist(
@@ -59,6 +67,7 @@ data class PlayerState(
     val sleepEndOfTrack: Boolean = false,
     val error: String = "",
     val seeked: Long = 0,             // changes on every seek (the lock screen redraws its bar)
+    val speed: Float = 1f,
 )
 
 data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long)
@@ -204,4 +213,54 @@ fun formatLine(ext: String, size: Long, duration: Double, rate: Int, channels: I
         else -> parts += "$channels ch"
     }
     return parts.filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/**
+ * The file name from a content uri: ".../document/primary%3AMusic%2FA%2F01.flac" → "01.flac".
+ * Percent-decoding by hand ('+' stays '+', unlike URLDecoder).
+ */
+fun fileNameOf(uri: String): String = percentDecode(uri.substringAfterLast('/')).substringAfterLast('/').substringAfterLast(':')
+
+fun percentDecode(s: String): String {
+    val out = java.io.ByteArrayOutputStream()
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        val hex = if (c == '%' && i + 2 < s.length) s.substring(i + 1, i + 3).toIntOrNull(16) else null
+        if (hex != null) {
+            out.write(hex)
+            i += 3
+        } else {
+            val b = c.toString().toByteArray(Charsets.UTF_8)
+            out.write(b, 0, b.size)
+            i++
+        }
+    }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
+/** Sorting a playlist (AIMP's "Sort by"). */
+enum class SortKey { TITLE, ARTIST, ALBUM, DURATION, FILE, PATH }
+
+fun sortTracks(tracks: List<Track>, key: SortKey, descending: Boolean): List<Track> {
+    val l = Locale.ROOT
+    val cmp: Comparator<Track> = when (key) {
+        SortKey.TITLE -> compareBy { it.title.lowercase(l) }
+        SortKey.ARTIST -> compareBy<Track> { it.artist.lowercase(l) }.thenBy { it.album.lowercase(l) }.thenBy { it.number }
+        SortKey.ALBUM -> compareBy<Track> { it.album.lowercase(l) }.thenBy { it.number }.thenBy { it.start }
+        SortKey.DURATION -> compareBy { it.duration }
+        SortKey.FILE -> compareBy<Track> { it.fileName.lowercase(l) }.thenBy { it.start }
+        SortKey.PATH -> compareBy<Track> { it.folder.lowercase(l) }.thenBy { if (it.number > 0) it.number else Int.MAX_VALUE }
+            .thenBy { it.fileName.lowercase(l) }.thenBy { it.start }
+    }
+    val sorted = tracks.sortedWith(cmp)          // stable: equal keys keep their order
+    return if (descending) sorted.reversed() else sorted
+}
+
+/** Move one track from [from] to [to] (drag and drop in the playlist editor). */
+fun <T> moved(list: List<T>, from: Int, to: Int): List<T> {
+    if (from !in list.indices || to !in list.indices || from == to) return list
+    val m = list.toMutableList()
+    m.add(to, m.removeAt(from))
+    return m
 }
