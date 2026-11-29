@@ -67,7 +67,7 @@ fun EqualizerScreen(eq: EqSettings, actions: Actions, onBack: () -> Unit) {
             Band(stringResource(R.string.eq_preamp), eq.preamp, eq.enabled, highlight = true) {
                 actions.setEq(eq.copy(enabled = true, preamp = it))
             }
-            Spacer(Modifier.width(6.dp).fillMaxHeight().padding(vertical = 30.dp).background(p.line))
+            Spacer(Modifier.padding(horizontal = 4.dp).width(1.dp).fillMaxHeight().padding(vertical = 30.dp).background(p.line))
             eq.bands.forEachIndexed { i, v ->
                 Band(freqLabel(EQ_FREQS[i]), v, eq.enabled, modifier = Modifier.weight(1f)) { nv ->
                     actions.setEq(eq.copy(enabled = true, preset = -1, bands = eq.bands.toMutableList().also { it[i] = nv }))

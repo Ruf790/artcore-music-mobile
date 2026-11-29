@@ -219,7 +219,7 @@ private fun SleepChip(at: Long, endOfTrack: Boolean, onClick: () -> Unit) {
     }
     val text = if (endOfTrack) stringResource(R.string.sleep_end_short)
     else stringResource(R.string.sleep_left, fmtTime(left.coerceAtLeast(0L) / 1000.0))
-    Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.playing).clickable(onClick = onClick)
+    Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.red.copy(alpha = 0.14f)).clickable(onClick = onClick)
         .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_timer), null, tint = p.red, modifier = Modifier.size(14.dp))
         Text(" $text", color = p.red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
