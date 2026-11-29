@@ -127,12 +127,9 @@ private fun NowPlayingBody(
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val side = if (maxWidth < maxHeight) maxWidth else maxHeight
                 Box(Modifier.size(side).clip(RoundedCornerShape(18.dp)).background(p.coverBg), contentAlignment = Alignment.Center) {
-                    val img = t?.let { covers.get(it, 512) }
-                    if (img != null) {
-                        CoverBox(img, Modifier.fillMaxSize().padding(14.dp), corner = 10.dp)
-                    } else {
-                        CoverBox(null, Modifier.fillMaxSize(0.5f).aspectRatio(1f), corner = 60.dp, iconSize = 64.dp)
-                    }
+                    val img = t?.let { if (it.stream) null else covers.get(it, 512) }
+                    CoverBox(img, Modifier.fillMaxSize().padding(14.dp), corner = 10.dp, stream = t?.stream == true,
+                        live = t?.stream == true && st.status == Status.PLAY)
                     if (st.format.isNotEmpty() && t != null) {
                         Text(st.format, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.align(Alignment.BottomEnd).padding(22.dp)

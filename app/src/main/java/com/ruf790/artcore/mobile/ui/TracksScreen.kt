@@ -478,7 +478,7 @@ private fun TrackRow(t: Track, covers: Covers, tech: Boolean, playing: Boolean, 
         Row(Modifier.fillMaxWidth().padding(start = if (selecting) 8.dp else 16.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (selecting) CheckIcon(checked, Modifier.padding(end = 8.dp))
-            CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(44.dp))
+            CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(44.dp), stream = t.stream)
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
                 val head = if (tech) {
                     (if (t.number > 0) "${t.number}. " else "") +
@@ -549,7 +549,7 @@ fun MiniPlayer(model: UiModel, covers: Covers, position: () -> Double, actions: 
         }
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(48.dp))
+            CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(48.dp), stream = t.stream, live = t.stream && playing)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 val title = if (t.stream && st.onAir.isNotEmpty()) st.onAir else t.title
                 Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
