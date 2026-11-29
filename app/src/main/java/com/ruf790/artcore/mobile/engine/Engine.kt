@@ -101,7 +101,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private val upNext = ArrayDeque<Track>()  // the queue: "Play next" / "Add to queue", before the playlist goes on
     private val _queue = MutableStateFlow<List<Track>>(emptyList())
     /** The queue (what plays before the playlist goes on), for the "Queue" screen. */
-    val queue: StateFlow<List<Track>> = _queue
+    val upNextFlow: StateFlow<List<Track>> = _queue
 
     private fun queueChanged() {
         _queue.value = upNext.toList()

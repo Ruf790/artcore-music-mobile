@@ -272,7 +272,7 @@ class MainActivity : ComponentActivity() {
         val coverVersion by a.covers.version.collectAsState()
         val stats by lib.stats.collectAsState()
         val wave by e.wave.collectAsState()
-        val queue by e.queue.collectAsState()
+        val queue by e.upNextFlow.collectAsState()
         // the real playlists, then ★ / recent / most played made from the stats
         val allLists = remember(playlists, stats) {
             playlists + listOf(FAVORITES, RECENT, MOST_PLAYED).map { lib.virtual(it, stats, playlists) }
