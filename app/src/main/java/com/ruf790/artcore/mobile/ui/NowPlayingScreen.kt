@@ -112,9 +112,14 @@ private fun NowPlayingBody(
         }
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(18.dp))
-            Text(t?.title ?: stringResource(R.string.nothing_playing), color = p.text, fontSize = 24.sp,
+            val title = when {
+                t == null -> stringResource(R.string.nothing_playing)
+                t.stream && st.onAir.isNotEmpty() -> st.onAir
+                else -> t.title
+            }
+            Text(title, color = p.text, fontSize = 24.sp,
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(t?.let { subtitle(it) } ?: "", color = p.text2, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1,
+            Text(t?.let { if (it.stream) it.title + " · " + stringResource(R.string.live_short) else subtitle(it) } ?: "", color = p.text2, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(18.dp))
 
@@ -184,7 +189,11 @@ private fun NowPlayingBody(
             Row(Modifier.fillMaxWidth()) {
                 Text(fmtTime(drag?.let { it * dur } ?: pos), color = p.text2, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
-                Text(if (dur > 0) "-" + fmtTime(dur - (drag?.let { it * dur } ?: pos)) else fmtTime(dur), color = p.text2, fontSize = 12.sp)
+                Text(when {
+                    t?.stream == true -> stringResource(R.string.live_short)
+                    dur > 0 -> "-" + fmtTime(dur - (drag?.let { it * dur } ?: pos))
+                    else -> fmtTime(dur)
+                }, color = p.text2, fontSize = 12.sp)
             }
             Spacer(Modifier.height(10.dp))
 

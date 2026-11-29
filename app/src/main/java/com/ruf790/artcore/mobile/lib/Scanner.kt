@@ -28,6 +28,9 @@ import org.videolan.libvlc.interfaces.IMedia
  * Android's MediaMetadataRetriever first (fast), VLC for what it cannot read (APE, WavPack, DSD, MPC, TAK …),
  * the file name when there are no tags at all.
  */
+/** An entry of the folder browser. */
+data class FsEntry(val docId: String, val name: String, val dir: Boolean, val size: Long)
+
 class Scanner(private val ctx: Context) {
 
     private data class Entry(val docId: String, val name: String, val mime: String, val size: Long)
@@ -55,6 +58,12 @@ class Scanner(private val ctx: Context) {
     /** All audio files under the tree, [progress] gets the number found so far and the folder being read. */
     fun scanTree(tree: Uri, progress: (Int, String) -> Unit, cancelled: () -> Boolean = { false }): List<Track> {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
+        return scanFrom(tree, rootId, progress, cancelled)
+    }
+
+    /** The audio under one folder ([docId]) of a granted tree (the folder browser adds sub-folders this way). */
+    fun scanFrom(tree: Uri, docId: String, progress: (Int, String) -> Unit, cancelled: () -> Boolean = { false }): List<Track> {
+        val rootId = docId
         val rootName = rootId.substringAfter(':', rootId).ifEmpty { rootId }
         val out = mutableListOf<Track>()
         fun walk(docId: String, path: String, depth: Int) {
@@ -103,6 +112,18 @@ class Scanner(private val ctx: Context) {
         return sortForPlaylist(out)
     }
 
+    /** A folder of a granted tree for the folder browser: (docId, name, isDir, size), folders first. */
+    fun list(tree: Uri, docId: String): List<FsEntry> = children(tree, docId)
+        .filter { it.mime == DocumentsContract.Document.MIME_TYPE_DIR || isAudio(it.name) }
+        .map { FsEntry(it.docId, it.name, it.mime == DocumentsContract.Document.MIME_TYPE_DIR, it.size) }
+        .sortedWith(compareBy<FsEntry>({ !it.dir }, { it.name.lowercase() }))
+
+    /** One audio file of a tree (picked in the folder browser). */
+    fun scanDoc(tree: Uri, e: FsEntry, path: String): Track {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, e.docId)
+        return read(uri, e.name, e.size, path, "", tree.toString())
+    }
+
     /** One file (opened from another app or picked as a file). */
     fun scanFile(uri: Uri): Track? {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "audio"
@@ -130,6 +151,9 @@ class Scanner(private val ctx: Context) {
         var number = 0
         var duration = 0.0
         var embedded = false
+        var bitrate = 0
+        var rate = 0
+        var channels = 0
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(ctx, uri)
@@ -142,10 +166,29 @@ class Scanner(private val ctx: Context) {
             number = parseNumber(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER))
             duration = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
             embedded = mmr.embeddedPicture != null
+            bitrate = ((mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L) / 1000).toInt()
         } catch (e: Throwable) {
             // not a format Android knows: VLC below
         } finally {
             try { mmr.release() } catch (e: Throwable) { }
+        }
+        // the sample rate and the channels (AIMP's "44 kHz :: Stereo")
+        try {
+            val ex = android.media.MediaExtractor()
+            try {
+                ex.setDataSource(ctx, uri, null)
+                for (i in 0 until ex.trackCount) {
+                    val f = ex.getTrackFormat(i)
+                    if (f.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                        if (f.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) rate = f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                        if (f.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) channels = f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                        break
+                    }
+                }
+            } finally {
+                ex.release()
+            }
+        } catch (e: Throwable) {
         }
         if (title.isEmpty() || duration <= 0) {
             readWithVlc(uri)?.let { v ->
@@ -167,6 +210,7 @@ class Scanner(private val ctx: Context) {
             id = trackId(u), uri = u, title = title, artist = artist, album = album, year = year, number = number,
             duration = duration, folder = folder, ext = extOf(name), size = size,
             art = if (embedded) "e" else cover, source = source, name = name,
+            rate = rate, channels = channels, bitrate = bitrate,
         )
     }
 

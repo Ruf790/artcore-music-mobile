@@ -28,6 +28,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +58,7 @@ import com.ruf790.artcore.mobile.logic.Track
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class Page { LIBRARY, NOW, EQ, BOOKMARKS, EDIT }
+private enum class Page { LIBRARY, NOW, EQ, BOOKMARKS, EDIT, QUEUE, BROWSE }
 
 class MainActivity : ComponentActivity() {
 
@@ -65,8 +66,22 @@ class MainActivity : ComponentActivity() {
 
     private var pendingPlaylist = 0
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) a.library.addFolder(pendingPlaylist, uri)
+        if (uri == null) return@registerForActivityResult
+        if (pendingPlaylist == -100) {
+            // the folder browser's ＋: only the permission (read + write), the folder shows up in the browser
+            try {
+                contentResolver.takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (e: SecurityException) {
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e2: SecurityException) { }
+            }
+            rootsVersion.value++
+        } else {
+            a.library.addFolder(pendingPlaylist, uri)
+            rootsVersion.value++
+        }
     }
+    private val rootsVersion = mutableStateOf(0)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) a.library.addFiles(pendingPlaylist, uris)
     }
@@ -181,6 +196,65 @@ class MainActivity : ComponentActivity() {
         try { pickFolder.launch(null) } catch (e: Exception) { }
     }
 
+    private fun grantFolder() {
+        pendingPlaylist = -100                 // just the permission (the folder browser), no scan
+        try { pickFolder.launch(null) } catch (e: Exception) { }
+    }
+
+    /** "Send to…": the files to another app (Telegram, a file manager, Bluetooth …). */
+    private fun share(tracks: List<Track>) {
+        val uris = ArrayList(tracks.filter { !it.stream }.map { Uri.parse(it.uri) }.distinct())
+        if (uris.isEmpty()) return
+        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        i.type = "audio/*"
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(Intent.createChooser(i, getString(R.string.share))) } catch (e: Exception) { }
+    }
+
+    /**
+     * "Set as ringtone": the file is copied to Ringtones/ (Android rings only from its own media store) and set.
+     * Android asks once for "Modify system settings".
+     */
+    private fun ringtone(t: Track) {
+        if (t.ext in setOf("ape", "wv", "dsf", "dff", "mpc", "tak", "tta", "mka", "wma")) {
+            info.value = getString(R.string.ringtone_format)
+            return
+        }
+        if (!android.provider.Settings.System.canWrite(this)) {
+            info.value = getString(R.string.ringtone_permission)
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+            } catch (e: Exception) { }
+            return
+        }
+        lifecycleScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    if (Build.VERSION.SDK_INT < 29) return@withContext false
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, t.fileName)
+                        put(android.provider.MediaStore.Audio.Media.TITLE, t.title)
+                        put(android.provider.MediaStore.Audio.Media.MIME_TYPE, "audio/" + if (t.ext == "mp3") "mpeg" else t.ext)
+                        put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, "Ringtones/")
+                        put(android.provider.MediaStore.Audio.Media.IS_RINGTONE, true)
+                    }
+                    val dst = contentResolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return@withContext false
+                    contentResolver.openInputStream(Uri.parse(t.uri))?.use { inp ->
+                        contentResolver.openOutputStream(dst)?.use { out -> inp.copyTo(out) }
+                    }
+                    android.media.RingtoneManager.setActualDefaultRingtoneUri(this@MainActivity,
+                        android.media.RingtoneManager.TYPE_RINGTONE, dst)
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            info.value = getString(if (ok) R.string.ringtone_set else R.string.ringtone_failed, t.title)
+        }
+    }
+
     private fun addFiles(playlist: Int) {
         pendingPlaylist = realPlaylist(playlist)
         try { pickFiles.launch(arrayOf("audio/*", "application/octet-stream")) } catch (e: Exception) { }
@@ -198,21 +272,34 @@ class MainActivity : ComponentActivity() {
         val coverVersion by a.covers.version.collectAsState()
         val stats by lib.stats.collectAsState()
         val wave by e.wave.collectAsState()
+        val queue by e.upNextFlow.collectAsState()
         // the real playlists, then ★ / recent / most played made from the stats
         val allLists = remember(playlists, stats) {
             playlists + listOf(FAVORITES, RECENT, MOST_PLAYED).map { lib.virtual(it, stats, playlists) }
         }
-        val model = UiModel(allLists, state, scan, bookmarks, eq, stats, wave)
-
         var page by remember { mutableStateOf(Page.LIBRARY) }
         var tab by remember { mutableIntStateOf(a.store.tab) }
+        var collapsed by remember { mutableStateOf(a.store.collapsed) }
+        var groupByVersion by remember { mutableIntStateOf(0) }
+        var techLine by remember { mutableStateOf(a.store.techLine) }
+        val groupBy = remember(tab, groupByVersion) { a.store.groupBy(tab) }
+        val model = UiModel(allLists, state, scan, bookmarks, eq, stats, wave, queue, groupBy,
+            collapsed.filter { it.startsWith("$tab|") }.map { it.substringAfter('|') }.toSet(), techLine)
+        var trackInfo by remember { mutableStateOf<Track?>(null) }
+        var playlistInfo by remember { mutableStateOf(false) }
+        var groupByOpen by remember { mutableStateOf(false) }
+        var urlKind by remember { mutableIntStateOf(0) }          // 1 — a station, 2 — a playlist by URL
+        var urlBusy by remember { mutableStateOf(false) }
+        var urlError by remember { mutableStateOf<String?>(null) }
+        var deleteFiles by remember { mutableStateOf<List<Track>?>(null) }
+        val roots by remember { derivedStateOf { rootsVersion.value; lib.roots() } }
         var query by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var about by remember { mutableStateOf(false) }
         var sleep by remember { mutableStateOf(false) }
         var naming by remember { mutableStateOf<Pair<Int?, String>?>(null) }      // (null — new | id to rename, name)
         var deleting by remember { mutableStateOf<Int?>(null) }
-        var addTo by remember { mutableStateOf<Track?>(null) }
+        var addTo by remember { mutableStateOf<List<Track>?>(null) }
         var coverColors by remember { mutableStateOf(a.store.coverColors) }
         var sorting by remember { mutableStateOf(false) }
         var speedOpen by remember { mutableStateOf(false) }
@@ -248,18 +335,25 @@ class MainActivity : ComponentActivity() {
         val openMenu: () -> Unit = { scope.launch { drawer.open() } }
         val close: (() -> Unit) -> Unit = { f -> scope.launch { drawer.close() }; f() }
         val pl = allLists.firstOrNull { it.id == tab }
-        val more = if (isVirtual(tab)) listOfNotNull(
+        val more: List<Pair<String, () -> Unit>> = if (isVirtual(tab)) listOfNotNull(
             if (tab != FAVORITES && stats.plays.isNotEmpty()) stringResource(R.string.clear_history) to { lib.clearHistory() } else null,
             if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.m3u_export) to {
                 exportPlaylist = tab
                 try { exportM3u.launch(pl.name + ".m3u8") } catch (e: Exception) { }
             } else null,
         ) else listOfNotNull(
-            stringResource(R.string.add_files) to { addFiles(tab) },
+            stringResource(R.string.group_by) to { groupByOpen = true },
             if (pl != null && pl.folders.isNotEmpty()) stringResource(R.string.rescan) to { lib.rescan(tab) } else null,
-            if (pl != null && pl.tracks.size > 1) stringResource(R.string.sort) to { sorting = true } else null,
+            if (pl != null) stringResource(R.string.playlist_info) to { playlistInfo = true } else null,
+            if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.find_moved) to fun() {
+                scope.launch {
+                    val (found, missing) = lib.findMoved(tab)
+                    info.value = if (found == 0 && missing == 0) getString(R.string.find_moved_none)
+                    else getString(R.string.find_moved_result, found, missing)
+                }
+            } else null,
             if (pl != null && pl.tracks.size > 1) stringResource(R.string.reorder) to { page = Page.EDIT } else null,
-            stringResource(R.string.m3u_import) to { try { importM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "*/*")) } catch (e: Exception) { } },
+            stringResource(R.string.queue) to { page = Page.QUEUE },
             if (pl != null && pl.tracks.isNotEmpty()) stringResource(R.string.m3u_export) to {
                 exportPlaylist = tab
                 try { exportM3u.launch(pl.name + ".m3u8") } catch (e: Exception) { }
@@ -278,6 +372,8 @@ class MainActivity : ComponentActivity() {
                 onEq = { close { page = Page.EQ } },
                 onSleep = { close { sleep = true } },
                 onBookmarks = { close { page = Page.BOOKMARKS } },
+                onQueue = { close { page = Page.QUEUE } },
+                onBrowse = { close { page = Page.BROWSE } },
                 onSettings = { close { settings = true } },
                 onAbout = { close { about = true } },
                 onExit = {
@@ -286,13 +382,45 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }) {
+            val ui = LibraryUi(
+                onMenu = openMenu,
+                onOpenNow = { page = Page.NOW },
+                onAddFolder = { addFolder(tab) },
+                onAddFiles = { addFiles(tab) },
+                onBrowse = { page = Page.BROWSE },
+                onAddUrl = { urlError = null; urlKind = 1 },
+                onImportPlaylist = {
+                    try {
+                        importM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "audio/x-scpls", "application/vnd.apple.mpegurl",
+                            "application/x-mpegurl", "*/*"))
+                    } catch (e: Exception) { }
+                },
+                onPlaylistUrl = { urlError = null; urlKind = 2 },
+                onSort = { sorting = true },
+                onToggleGroup = { k ->
+                    val key = "$tab|$k"
+                    collapsed = if (key in collapsed) collapsed - key else collapsed + key
+                    a.store.collapsed = collapsed
+                },
+                onTrackInfo = { trackInfo = it },
+                onSendTo = { addTo = it },
+                onShare = { share(it) },
+                onRingtone = { ringtone(it) },
+                onDeleteFiles = { if (it.isNotEmpty()) deleteFiles = it },
+                onQueue = { page = Page.QUEUE },
+                overflow = more,
+            )
             val library = @Composable { mini: Boolean ->
                 TracksScreen(model, covers, e::position, actions, tab, { tab = it; query = "" }, query, { query = it },
-                    openMenu, { page = Page.NOW }, { addFolder(tab) }, { addTo = it }, more, showMini = mini)
+                    ui, showMini = mini)
             }
             when {
                 page == Page.EQ -> EqualizerScreen(eq, actions) { page = if (!wide && state.track != null) Page.NOW else Page.LIBRARY }
                 page == Page.BOOKMARKS -> BookmarksScreen(bookmarks, actions) { page = Page.LIBRARY }
+                page == Page.QUEUE -> QueueScreen(queue, covers, actions) { page = Page.LIBRARY }
+                page == Page.BROWSE -> FolderBrowser(roots, { t, d -> lib.list(t, d) },
+                    onAdd = { t, path, picked -> lib.addPicked(realPlaylist(tab), t, path, picked); page = Page.LIBRARY },
+                    onGrant = { grantFolder() }, onBack = { page = Page.LIBRARY })
                 page == Page.EDIT && pl != null -> EditorScreen(pl, onDone = { ids -> lib.reorder(pl.id, ids); page = Page.LIBRARY },
                     onCancel = { page = Page.LIBRARY })
                 wide -> Row(Modifier.fillMaxSize()) {
@@ -310,6 +438,54 @@ class MainActivity : ComponentActivity() {
         }
 
         if (about) AboutDialog { about = false }
+        trackInfo?.let { t -> TrackInfoDialog(t, stats.plays[t.id]) { trackInfo = null } }
+        if (playlistInfo && pl != null) PlaylistInfoDialog(pl) { playlistInfo = false }
+        if (groupByOpen) GroupByDialog(groupBy, onPick = { g -> a.store.setGroupBy(tab, g); groupByVersion++; groupByOpen = false },
+            onDismiss = { groupByOpen = false })
+        deleteFiles?.let { list ->
+            DeleteFilesDialog(list, onYes = {
+                deleteFiles = null
+                scope.launch {
+                    var bad = 0
+                    list.distinctBy { it.uri }.forEach { t ->
+                        if (state.track?.uri == t.uri) e.stop()
+                        if (!lib.deleteFile(t)) bad++
+                    }
+                    if (bad > 0) info.value = getString(R.string.delete_failed, bad)
+                }
+            }, onDismiss = { deleteFiles = null })
+        }
+        if (urlKind != 0) {
+            val station = urlKind == 1
+            UrlDialog(
+                title = stringResource(if (station) R.string.add_url else R.string.playlist_url),
+                hint = stringResource(if (station) R.string.url_hint else R.string.playlist_url_hint),
+                withName = station, busy = urlBusy, error = urlError,
+                onOk = { url, name ->
+                    val target = realPlaylist(tab)
+                    if (station) {
+                        lib.addStreams(target, listOf(url to name))
+                        urlKind = 0
+                    } else {
+                        urlBusy = true
+                        scope.launch {
+                            val got = lib.downloadPlaylist(url)
+                            urlBusy = false
+                            when {
+                                got == null -> urlError = getString(R.string.url_failed)
+                                got.isEmpty() -> urlError = getString(R.string.url_no_stations)
+                                else -> {
+                                    lib.addStreams(target, got)
+                                    urlKind = 0
+                                    info.value = getString(R.string.url_added, got.size)
+                                }
+                            }
+                        }
+                    }
+                },
+                onDismiss = { if (!urlBusy) urlKind = 0 },
+            )
+        }
         infoText?.let { InfoDialog(it) { info.value = null } }
         if (speedOpen) SpeedDialog(state.speed, onSpeed = { e.setSpeed(it) }, onDismiss = { speedOpen = false })
         if (sorting) SortDialog(onSort = { k, d -> lib.sort(tab, k, d); sorting = false }, onDismiss = { sorting = false })
@@ -323,7 +499,7 @@ class MainActivity : ComponentActivity() {
                 onOk = { n ->
                     if (id == null) {
                         val nid = lib.create(n)
-                        addTo?.let { t -> lib.add(nid, listOf(t)); addTo = null }
+                        addTo?.let { l -> lib.add(nid, l); addTo = null }
                         tab = nid
                     } else {
                         lib.rename(id, n)
@@ -336,7 +512,7 @@ class MainActivity : ComponentActivity() {
                 stringResource(R.string.delete), onYes = { e.dropPlaylist(id); lib.delete(id); deleting = null }, onDismiss = { deleting = null })
         }
         if (addTo != null && naming == null) {
-            PickPlaylistDialog(model, tab, onPick = { id -> lib.add(id, listOf(addTo!!)); addTo = null },
+            PickPlaylistDialog(model, tab, onPick = { id -> lib.add(id, addTo!!); addTo = null },
                 onNew = { naming = null to "" }, onDismiss = { addTo = null })
         }
         if (settings) {
@@ -351,6 +527,7 @@ class MainActivity : ComponentActivity() {
                 mono = a.store.mono, onMono = { a.store.mono = it; e.audioSettingsChanged() },
                 fades = a.store.fades, onFades = { a.store.fades = it },
                 waveform = a.store.waveform, onWaveform = { a.store.waveform = it; e.waveSettingChanged() },
+                techLine = techLine, onTechLine = { techLine = it; a.store.techLine = it },
             )
         }
     }
@@ -381,5 +558,13 @@ private class EngineActions(private val e: Engine, private val lib: Library) : A
     override fun setEq(s: EqSettings) = e.setEq(s)
     override fun preset(i: Int): EqSettings = e.preset(i)
     override fun toggleFavorite(t: Track) = lib.toggleFavorite(t.id)
+    override fun playNext(list: List<Track>) = e.playNext(list)
+    override fun enqueue(list: List<Track>) = e.enqueue(list)
+    override fun removeMany(playlist: Int, ids: Set<Long>) = lib.removeMany(playlist, ids)
+    override fun playList(list: List<Track>) = e.playTracks(list, 0)
+    override fun removeFromQueue(index: Int) = e.removeFromQueue(index)
+    override fun playFromQueue(index: Int) = e.playFromQueue(index)
+    override fun clearQueue() = e.clearQueue()
+    override fun moveInQueue(from: Int, to: Int) = e.moveInQueue(from, to)
     override val presets: List<String> by lazy { e.presetNames() }
 }

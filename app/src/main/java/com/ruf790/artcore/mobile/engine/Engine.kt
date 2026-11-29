@@ -72,7 +72,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private fun loadWave(t: Track) {
         waveJob?.cancel()
         if (_wave.value?.first != t.id) _wave.value = null
-        if (!store.waveform) {
+        if (!store.waveform || t.stream) {
             _wave.value = null
             return
         }
@@ -98,7 +98,15 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private var tracks: List<Track> = emptyList()
     private var queue = Queue(0, false, 0)
     private var cur = -1                      // index in [tracks] of the playlist's current track
-    private val upNext = ArrayDeque<Track>()  // "Play next", before the playlist goes on
+    private val upNext = ArrayDeque<Track>()  // the queue: "Play next" / "Add to queue", before the playlist goes on
+    private val _queue = MutableStateFlow<List<Track>>(emptyList())
+    /** The queue (what plays before the playlist goes on), for the "Queue" screen. */
+    val upNextFlow: StateFlow<List<Track>> = _queue
+
+    private fun queueChanged() {
+        _queue.value = upNext.toList()
+        refreshNext()
+    }
     private var pendingStart = 0.0            // restored at startup: the position to start the paused track at
     private var loaded = false                // VLC has the current track
     private var duckedOrLost = false
@@ -137,6 +145,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         tracks = list
         queue = Queue(list.size, _state.value.shuffle, index)
         upNext.clear()
+        _queue.value = emptyList()
         cur = index
         _state.value = _state.value.copy(playlist = playlist)
         load(list[index], startAt)
@@ -270,6 +279,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         queue = Queue(0, st.shuffle, 0)
         cur = -1
         upNext.clear()
+        _queue.value = emptyList()
         pendingStart = 0.0
         _state.value = _state.value.copy(track = null, next = null, duration = 0.0, index = 0, count = 0, format = "", error = "")
         store.saveLast(-2, 0L, 0.0)
@@ -315,9 +325,44 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         refreshNext()
     }
 
-    fun playNext(t: Track) {
-        upNext.addFirst(t)
-        if (_state.value.track == null) advance(false) else refreshNext()
+    /** "Insert after the playing one": these play next, in this order. */
+    fun playNext(list: List<Track>) {
+        list.asReversed().forEach { upNext.addFirst(it) }
+        queueChanged()
+        if (_state.value.track == null) advance(false)
+    }
+
+    fun playNext(t: Track) = playNext(listOf(t))
+
+    /** "Add to the queue": at its end. */
+    fun enqueue(list: List<Track>) {
+        upNext.addAll(list)
+        queueChanged()
+        if (_state.value.track == null) advance(false)
+    }
+
+    fun removeFromQueue(index: Int) {
+        if (index in upNext.indices) upNext.removeAt(index)
+        queueChanged()
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        if (from !in upNext.indices || to !in upNext.indices) return
+        upNext.add(to, upNext.removeAt(from))
+        queueChanged()
+    }
+
+    fun clearQueue() {
+        upNext.clear()
+        queueChanged()
+    }
+
+    /** A track of the queue at once (the ones before it stay). */
+    fun playFromQueue(index: Int) {
+        if (index !in upNext.indices) return
+        val t = upNext.removeAt(index)
+        queueChanged()
+        load(t, 0.0)
     }
 
     // ---- sleep timer ---------------------------------------------------------------------------------------
@@ -439,7 +484,12 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             Vlc.reset()
         }
         val p = player()
-        val m = try {
+        val m = if (t.stream) {
+            // internet radio / a stream: by its address, a bigger buffer
+            Media(Vlc.get(ctx), Uri.parse(t.uri)).also {
+                it.addOption(":network-caching=3000")
+            }
+        } else try {
             val fd = ctx.contentResolver.openFileDescriptor(Uri.parse(t.uri), "r")
                 ?: throw IllegalStateException("no file")
             val old = pfd
@@ -474,7 +524,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
         }, 250)
         val idx = tracks.indexOfFirst { it.id == t.id }
         _state.value = _state.value.copy(status = Status.PLAY, track = t, duration = t.duration,
-            index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "",
+            index = if (idx >= 0) idx + 1 else 0, count = tracks.size, error = "", onAir = "",
             format = formatLine(t.ext, t.size, t.duration, 0, 0))
         refreshNext()
         applyVolume()
@@ -499,7 +549,9 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             return
         }
         if (upNext.isNotEmpty()) {
-            load(upNext.removeFirst(), 0.0)
+            val t = upNext.removeFirst()
+            queueChanged()
+            load(t, 0.0)
             return
         }
         if (tracks.isEmpty()) return
@@ -539,6 +591,13 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             }
             else -> {}
         }
+    }
+
+    /** A station's "now playing" (ICY StreamTitle) as VLC hands it over. */
+    private fun readOnAir() {
+        val m = media ?: return
+        val now = try { m.getMeta(IMedia.Meta.NowPlaying, true)?.trim().orEmpty() } catch (e: Throwable) { "" }
+        if (now != _state.value.onAir) _state.value = _state.value.copy(onAir = now)
     }
 
     /** The sample rate and the channels VLC found ("FLAC · 96 kHz · 5.1"). */
@@ -611,6 +670,7 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             }
             if (st.status == Status.PLAY && ++n % 20 == 0) savePosition()
             val t = st.track
+            if (t != null && t.stream && loaded && n % 6 == 0) readOnAir()
             if (st.status == Status.PLAY && t != null && !counted && countsAsPlayed(position(), st.duration)) {
                 counted = true
                 library.played(t.id)

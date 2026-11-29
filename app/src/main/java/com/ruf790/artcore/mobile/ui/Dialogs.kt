@@ -65,7 +65,7 @@ import java.util.Date
 fun DrawerMenu(
     model: UiModel, tab: Int, onPlaylist: (Int) -> Unit, onNewPlaylist: () -> Unit, onAddFolder: () -> Unit,
     onAddFiles: () -> Unit, onEq: () -> Unit, onSleep: () -> Unit, onBookmarks: () -> Unit, onSettings: () -> Unit,
-    onAbout: () -> Unit, onExit: () -> Unit,
+    onAbout: () -> Unit, onExit: () -> Unit, onQueue: () -> Unit = {}, onBrowse: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     ModalDrawerSheet(drawerContainerColor = p.bg) {
@@ -91,6 +91,8 @@ fun DrawerMenu(
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
             MenuRow(R.drawable.ic_folder, stringResource(R.string.add_folder), "") { onAddFolder() }
             MenuRow(R.drawable.ic_add, stringResource(R.string.add_files), "") { onAddFiles() }
+            MenuRow(R.drawable.ic_folder_open, stringResource(R.string.browse_folders), "") { onBrowse() }
+            MenuRow(R.drawable.ic_play_next, stringResource(R.string.queue), if (model.queue.isNotEmpty()) model.queue.size.toString() else "") { onQueue() }
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.line)
             MenuRow(R.drawable.ic_eq, stringResource(R.string.equalizer), if (model.eq.enabled) stringResource(R.string.on) else "") { onEq() }
             MenuRow(R.drawable.ic_timer, stringResource(R.string.sleep_timer),
@@ -244,6 +246,7 @@ fun SettingsDialog(
     replayGain: String = "off", onReplayGain: (String) -> Unit = {}, mono: Boolean = false, onMono: (Boolean) -> Unit = {},
     fades: Boolean = true, onFades: (Boolean) -> Unit = {},
     waveform: Boolean = true, onWaveform: (Boolean) -> Unit = {},
+    techLine: Boolean = true, onTechLine: (Boolean) -> Unit = {},
 ) {
     var rg by remember { mutableStateOf(replayGain) }
     val p = LocalPalette.current
@@ -258,6 +261,7 @@ fun SettingsDialog(
                 Choice(stringResource(R.string.theme_dark), dark) { if (!dark) onTheme(true) }
                 Toggle(stringResource(R.string.cover_colors), coverColors, onCoverColors)
                 Toggle(stringResource(R.string.waveform), waveform, onWaveform)
+                Toggle(stringResource(R.string.tech_line), techLine, onTechLine)
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.playback), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Toggle(stringResource(R.string.resume), resume, onResume)
