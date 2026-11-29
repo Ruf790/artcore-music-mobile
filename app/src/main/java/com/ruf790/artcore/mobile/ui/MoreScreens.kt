@@ -90,7 +90,7 @@ fun QueueScreen(queue: List<Track>, covers: Covers, actions: Actions, onBack: ()
                 Row(Modifier.fillMaxWidth().clickable { actions.playFromQueue(i) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("${i + 1}", color = p.red, fontWeight = FontWeight.Bold, modifier = Modifier.width(30.dp))
-                    CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(40.dp))
+                    CoverBox(if (t.stream) null else covers.get(t, 128), Modifier.size(40.dp), stream = t.stream)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(t.title, color = p.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOf(t.artist, if (t.duration > 0) fmtTime(t.duration) else "").filter { it.isNotEmpty() }

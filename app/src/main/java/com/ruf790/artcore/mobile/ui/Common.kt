@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -168,17 +170,82 @@ fun Overflow(items: List<Pair<String, () -> Unit>>) {
     }
 }
 
-/** A cover, or a placeholder with a note. */
+/**
+ * A cover; without one — the "AM" card (ArtCore Music, light grey letters as AIMP shows its logo) or, for a radio
+ * station, the red "ON AIR" card with a round spectrum that moves while it plays ([live]).
+ */
 @Composable
-fun CoverBox(image: ImageBitmap?, modifier: Modifier, corner: Dp = 6.dp, iconSize: Dp = 22.dp) {
+fun CoverBox(image: ImageBitmap?, modifier: Modifier, corner: Dp = 6.dp, iconSize: Dp = 22.dp, stream: Boolean = false,
+             live: Boolean = false) {
     val p = LocalPalette.current
-    Box(modifier.clip(RoundedCornerShape(corner)).background(if (p.dark) Color(0xFF242832) else Color(0xFFE9E9EE)),
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(corner)).background(if (p.dark) Color(0xFF1E2128) else Color(0xFFF1F1F4)),
         contentAlignment = Alignment.Center) {
-        if (image != null) {
-            Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        val side = if (maxWidth < maxHeight) maxWidth else maxHeight
+        when {
+            image != null -> Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            stream -> RadioArt(side, live)
+            else -> AmArt(side)
+        }
+    }
+}
+
+/** "AM" in big soft letters, a short red line under them on the big card. */
+@Composable
+private fun AmArt(side: Dp) {
+    val p = LocalPalette.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val size = with(density) { (side * 0.40f).toSp() }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("AM", color = if (p.dark) Color(0xFF30353F) else Color(0xFFD9D9E1), fontSize = size, fontWeight = FontWeight.Black,
+            letterSpacing = with(density) { (side * 0.01f).toSp() }, maxLines = 1, softWrap = false,
+            style = androidx.compose.ui.text.TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)))
+        if (side >= 80.dp) {
+            Spacer(Modifier.height(side * 0.05f))
+            Box(Modifier.width(side * 0.25f).height((side * 0.02f).coerceAtLeast(3.dp)).clip(RoundedCornerShape(50))
+                .background(p.red.copy(alpha = if (p.dark) 0.8f else 0.55f)))
+        }
+    }
+}
+
+/** The red radio card: 64 rays around a white "ON AIR" circle (a white dot on small thumbnails). */
+@Composable
+private fun RadioArt(side: Dp, live: Boolean) {
+    val p = LocalPalette.current
+    val heights = remember { val r = java.util.Random(7); FloatArray(64) { 0.25f + 0.75f * r.nextFloat() } }
+    val phase = if (live) {
+        val tr = rememberInfiniteTransition(label = "air")
+        tr.animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(1600, easing = androidx.compose.animation.core.LinearEasing)),
+            label = "phase").value
+    } else 0f
+    val top = androidx.compose.ui.graphics.lerp(p.red, Color.White, 0.08f)
+    val bottom = androidx.compose.ui.graphics.lerp(p.red, Color.Black, 0.35f)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(androidx.compose.ui.graphics.Brush.linearGradient(listOf(top, bottom), Offset.Zero, Offset(size.width, size.height)))
+            val c = Offset(size.width / 2, size.height / 2)
+            val s = minOf(size.width, size.height)
+            val r0 = s * 0.175f
+            val stroke = (s * 0.0125f).coerceAtLeast(1.2f)
+            for (i in 0 until 64) {
+                val a = i / 64f * 2f * Math.PI.toFloat()
+                val wob = if (live) 0.65f + 0.35f * kotlin.math.sin(phase + i * 0.9f) else 1f
+                val len = s * 0.13f * heights[i] * wob + s * 0.03f
+                val dx = kotlin.math.cos(a)
+                val dy = kotlin.math.sin(a)
+                drawLine(Color.White.copy(alpha = 0.85f), Offset(c.x + dx * r0, c.y + dy * r0),
+                    Offset(c.x + dx * (r0 + len), c.y + dy * (r0 + len)), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            drawCircle(Color.White, s * 0.15f, c)
+        }
+        if (side >= 120.dp) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val fs = with(density) { (side * 0.05f).toSp() }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("ON", color = p.red, fontSize = fs, fontWeight = FontWeight.ExtraBold, letterSpacing = with(density) { (side * 0.005f).toSp() })
+                Text("AIR", color = p.red, fontSize = fs, fontWeight = FontWeight.ExtraBold, letterSpacing = with(density) { (side * 0.005f).toSp() })
+            }
         } else {
-            Icon(painterResource(R.drawable.ic_note), contentDescription = null,
-                tint = p.text2.copy(alpha = 0.7f), modifier = Modifier.size(iconSize))
+            Box(Modifier.size(side * 0.1f).clip(RoundedCornerShape(50)).background(p.red))
         }
     }
 }
