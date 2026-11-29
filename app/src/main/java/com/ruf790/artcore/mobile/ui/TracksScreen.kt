@@ -173,7 +173,8 @@ fun TracksScreen(
                     EmptyPlaylist(onAddFolder, Modifier.align(Alignment.Center))
                 }
             }
-            LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+            // 1.0.0: an empty list on top took the taps of the "Add folder" button under it — no list when empty
+            if (list.isNotEmpty()) LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { when (it) { is Line.Head -> it.key; is Line.Item -> it.key } }) { r ->
                     when (r) {
                         is Line.Head -> GroupHead(r.group)
