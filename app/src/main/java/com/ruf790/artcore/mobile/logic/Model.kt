@@ -360,7 +360,9 @@ fun isUrl(s: String): Boolean = s.trim().let { (it.startsWith("http://") || it.s
 /** The stations of a .pls or an .m3u (with #EXTINF names). Entries that are not URLs are left out. */
 fun parseRemotePlaylist(text: String): List<Pair<String, String>> {
     val lines = text.lines().map { it.trim() }
-    if (lines.any { it.equals("[playlist]", ignoreCase = true) }) {
+    // a .pls: the [playlist] header, or (some stations leave it out) just "File1=…" lines
+    val fileLine = Regex("""^File\d+=""", RegexOption.IGNORE_CASE)
+    if (lines.any { it.equals("[playlist]", ignoreCase = true) || fileLine.containsMatchIn(it) }) {
         val files = sortedMapOf<Int, String>()
         val titles = HashMap<Int, String>()
         for (l in lines) {
@@ -384,3 +386,6 @@ fun parseRemotePlaylist(text: String): List<Pair<String, String>> {
     }
     return out
 }
+
+/** A playlist file (.pls / .m3u / .m3u8): its stations are added, not the file itself. */
+fun isPlaylistFile(name: String): Boolean = extOf(name) in setOf("pls", "m3u", "m3u8")
