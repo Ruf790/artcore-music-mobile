@@ -16,7 +16,6 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.PowerManager
 import android.os.SystemClock
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.app
@@ -66,7 +65,8 @@ class PlaybackService : Service() {
     private var shownKey = ""
     private var art: Bitmap? = null
     private var artKey = ""
-    private var wake: PowerManager.WakeLock? = null
+    /** Radio over Wi-Fi with the screen off: Wi-Fi must not doze (only while a stream plays). */
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,8 +92,14 @@ class PlaybackService : Service() {
             setSessionActivity(openApp())
             isActive = true
         }
-        wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ArtCoreMusic:playback").apply { setReferenceCounted(false) }
+        wifi = try {
+            @Suppress("DEPRECATION")
+            (applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ArtCoreMusic:radio")
+                .apply { setReferenceCounted(false) }
+        } catch (e: Exception) {
+            null
+        }
         // foreground at once: Android requires it soon after startForegroundService
         goForeground(build(e.state.value))
         scope.launch {
@@ -124,10 +130,14 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         running = false
         scope.cancel()
-        wake?.release()
+        releaseWifi()
         session.isActive = false
         session.release()
         super.onDestroy()
+    }
+
+    private fun releaseWifi() {
+        try { if (wifi?.isHeld == true) wifi?.release() } catch (e: Exception) { }
     }
 
     private fun goForeground(n: Notification) {
@@ -167,7 +177,7 @@ class PlaybackService : Service() {
     private suspend fun update(st: PlayerState) {
         val t = st.track
         if (t == null || st.status == Status.STOP) {
-            wake?.release()
+            releaseWifi()
             if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
             getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
@@ -193,7 +203,11 @@ class PlaybackService : Service() {
             .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 (app.engine.position() * 1000).toLong(), if (playing) 1f else 0f, SystemClock.elapsedRealtime())
             .build())
-        if (playing) wake?.acquire(6 * 60 * 60 * 1000L) else wake?.release()
+        if (playing && t.stream) {
+            try { if (wifi?.isHeld == false) wifi?.acquire() } catch (e: Exception) { }
+        } else {
+            releaseWifi()
+        }
         val key = "${t.id}|${st.status}|${img != null}|${st.duration.toLong()}|${st.onAir}"
         if (key == shownKey) return
         shownKey = key

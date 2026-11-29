@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.videolan.libvlc.Media
@@ -661,6 +662,10 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
     private suspend fun tick() {
         var n = 0
         while (true) {
+            // idle: wait for playing or a sleep timer instead of waking up twice a second
+            if (_state.value.status != Status.PLAY && _state.value.sleepAt <= 0) {
+                _state.first { it.status == Status.PLAY || it.sleepAt > 0 }
+            }
             delay(500)
             val st = _state.value
             if (st.sleepAt > 0) {

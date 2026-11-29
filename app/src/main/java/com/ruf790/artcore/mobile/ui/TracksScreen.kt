@@ -109,11 +109,17 @@ private fun lines(model: UiModel, tab: Int, query: String): List<Line> {
     val pl = model.playlists.firstOrNull { it.id == tab } ?: return emptyList()
     val out = mutableListOf<Line>()
     val by = if (isVirtual(tab)) GroupBy.NONE else model.groupBy
+    val seen = HashMap<Long, Int>()
     filterGroups(groups(pl.tracks, by), query).forEachIndexed { i, g ->
         val k = groupKey(g)
         val closed = query.isBlank() && k in model.collapsed
         if (g.kind != "none") out += Line.Head("g$i|$k", g, closed)
-        if (!closed) g.tracks.forEach { t -> out += Line.Item("t${t.id}", t) }
+        if (!closed) g.tracks.forEach { t ->
+            // a key must be unique: a repeated track gets "#2" (the list crashed on it in 1.3.3)
+            val n = (seen[t.id] ?: 0) + 1
+            seen[t.id] = n
+            out += Line.Item(if (n == 1) "t${t.id}" else "t${t.id}#$n", t)
+        }
     }
     return out
 }

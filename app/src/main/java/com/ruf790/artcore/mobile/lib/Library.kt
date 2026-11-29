@@ -90,7 +90,9 @@ class Library(private val ctx: Context) {
         } catch (e: Exception) {
             emptyList()
         }
-        return list.ifEmpty { listOf(Playlist(0, ctx.getString(R.string.default_playlist))) }
+        // 1.3.4: a track twice in a playlist (the same station in a .pls and an .m3u of a folder) crashed the list
+        return list.map { it.copy(tracks = it.tracks.distinctBy { t -> t.id }) }
+            .ifEmpty { listOf(Playlist(0, ctx.getString(R.string.default_playlist))) }
     }
 
     private fun save() {
@@ -142,7 +144,7 @@ class Library(private val ctx: Context) {
         l.map { p ->
             if (p.id != id) p else {
                 val have = p.tracks.map { it.id }.toHashSet()
-                p.copy(tracks = p.tracks + tracks.filter { it.id !in have })
+                p.copy(tracks = p.tracks + tracks.distinctBy { it.id }.filter { it.id !in have })
             }
         }
     }
@@ -397,7 +399,7 @@ class Library(private val ctx: Context) {
                             val byId = fresh.associateBy { it.id }
                             val kept = pl.tracks.mapNotNull { t -> if (t.source.isEmpty()) t else byId[t.id] }
                             val keptIds = kept.map { it.id }.toHashSet()
-                            pl.copy(tracks = kept + fresh.filter { it.id !in keptIds })
+                            pl.copy(tracks = (kept + fresh.filter { it.id !in keptIds }).distinctBy { it.id })
                         }
                     }
                 }
