@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersion = "1.1.0"
-val appVersionCode = 2
+val appVersion = "1.1.1"
+val appVersionCode = 3
 
 // Release signing: the keystore comes from the repository secrets in CI (see README).
 // Without them the release APK is signed with the debug key kept in keystore/debug.keystore.
