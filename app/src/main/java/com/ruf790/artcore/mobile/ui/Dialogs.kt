@@ -128,9 +128,71 @@ private fun MenuRow(icon: Int, title: String, sub: String, selected: Boolean = f
     }
 }
 
-/** The bookmarks: a tap plays the track from the mark, 🗑 deletes it. */
+/** The marks of the playing track: a tap goes there, ✎ names, 🗑 deletes. */
 @Composable
-fun BookmarksScreen(list: List<Bookmark>, actions: Actions, onBack: () -> Unit) {
+fun MarksDialog(marks: List<Bookmark>, now: Bookmark?, onSeek: (Bookmark) -> Unit, onRename: (Bookmark) -> Unit,
+                onDelete: (Bookmark) -> Unit, onAdd: () -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.marks), color = p.text) },
+        text = {
+            LazyColumn {
+                items(marks, key = { "${it.trackId}-${it.at}" }) { b ->
+                    val on = b == now
+                    Row(Modifier.fillMaxWidth().clickable { onSeek(b) }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmtTime(b.pos), color = p.red, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                            modifier = Modifier.padding(end = 12.dp))
+                        Text(b.name.ifEmpty { "—" }, color = if (on) p.red else p.text, fontSize = 15.sp, maxLines = 2,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        HeaderIcon(R.drawable.ic_edit, stringResource(R.string.mark_name), tint = p.text2) { onRename(b) }
+                        HeaderIcon(R.drawable.ic_delete, stringResource(R.string.delete), tint = p.text2) { onDelete(b) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close), color = p.red) } },
+        dismissButton = { TextButton(onClick = onAdd) { Text(stringResource(R.string.mark_add), color = p.red) } },
+    )
+}
+
+/**
+ * The folders Android closed to the app (a restore on another phone, a new install): one by one they are picked again.
+ */
+@Composable
+fun FoldersDialog(folders: List<String>, note: String, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text(stringResource(R.string.folders_title), color = p.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (note.isNotEmpty()) {
+                    Text(note, color = p.red, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text(stringResource(R.string.folders_hint), color = p.text2, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                folders.forEachIndexed { i, name ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(i) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_folder), null, tint = p.red, modifier = Modifier.size(22.dp))
+                        Text(name, color = p.text, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                        Text(stringResource(R.string.folders_open), color = p.red, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.later), color = p.red) } },
+    )
+}
+
+/** The bookmarks: a tap plays the track from the mark, ✎ names it, 🗑 deletes it. */
+@Composable
+fun BookmarksScreen(list: List<Bookmark>, actions: Actions, onRename: (Bookmark) -> Unit = {}, onBack: () -> Unit) {
     val p = LocalPalette.current
     val df = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     Column(Modifier.fillMaxSize().background(p.bg)) {
@@ -147,10 +209,11 @@ fun BookmarksScreen(list: List<Bookmark>, actions: Actions, onBack: () -> Unit) 
                         Text(fmtTime(b.pos), color = p.red, fontWeight = FontWeight.Bold, fontSize = 15.sp,
                             modifier = Modifier.padding(end = 14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(b.title, color = p.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(listOf(b.artist, df.format(Date(b.at))).filter { it.isNotEmpty() }.joinToString(" · "),
+                            Text(b.name.ifEmpty { b.title }, color = p.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(if (b.name.isEmpty()) "" else b.title, b.artist, df.format(Date(b.at))).filter { it.isNotEmpty() }.joinToString(" · "),
                                 color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        HeaderIcon(R.drawable.ic_edit, stringResource(R.string.mark_name), tint = p.text2) { onRename(b) }
                         HeaderIcon(R.drawable.ic_delete, stringResource(R.string.delete), tint = p.text2) { actions.deleteBookmark(b) }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = p.line)
@@ -187,9 +250,10 @@ fun SleepDialog(active: Boolean, onMinutes: (Int) -> Unit, onEndOfTrack: () -> U
     )
 }
 
-/** A name for a new playlist / renaming one. */
+/** A name for a new playlist / renaming one; for a mark (it [mayBeEmpty]). */
 @Composable
-fun NameDialog(title: String, initial: String, onOk: (String) -> Unit, onDismiss: () -> Unit) {
+fun NameDialog(title: String, initial: String, onOk: (String) -> Unit, onDismiss: () -> Unit,
+               hint: String = stringResource(R.string.playlist_name), mayBeEmpty: Boolean = false) {
     val p = LocalPalette.current
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
@@ -198,9 +262,9 @@ fun NameDialog(title: String, initial: String, onOk: (String) -> Unit, onDismiss
         title = { Text(title, color = p.text) },
         text = {
             OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true,
-                placeholder = { Text(stringResource(R.string.playlist_name)) }, modifier = Modifier.fillMaxWidth())
+                placeholder = { Text(hint) }, modifier = Modifier.fillMaxWidth())
         },
-        confirmButton = { TextButton(onClick = { onOk(text) }, enabled = text.isNotBlank()) { Text(stringResource(R.string.ok), color = p.red) } },
+        confirmButton = { TextButton(onClick = { onOk(text) }, enabled = mayBeEmpty || text.isNotBlank()) { Text(stringResource(R.string.ok), color = p.red) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.red) } },
     )
 }
@@ -250,6 +314,7 @@ fun SettingsDialog(
     waveform: Boolean = true, onWaveform: (Boolean) -> Unit = {},
     techLine: Boolean = true, onTechLine: (Boolean) -> Unit = {},
     crossfade: Int = 0, onCrossfade: (Int) -> Unit = {},
+    onBackup: () -> Unit = {}, onRestore: () -> Unit = {}, closedFolders: Int = 0, onFolders: () -> Unit = {},
 ) {
     var xf by remember { mutableStateOf(crossfade) }
     var rg by remember { mutableStateOf(replayGain) }
@@ -290,6 +355,15 @@ fun SettingsDialog(
                 Choice(stringResource(R.string.rg_track), rg == "track") { rg = "track"; onReplayGain("track") }
                 Choice(stringResource(R.string.rg_album), rg == "album") { rg = "album"; onReplayGain("album") }
                 Text(stringResource(R.string.rg_hint), color = p.text2, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.backup), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(stringResource(R.string.backup_hint), color = p.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                Text(stringResource(R.string.backup_save), color = p.text, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onBackup).padding(vertical = 10.dp))
+                Text(stringResource(R.string.backup_restore), color = p.text, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onRestore).padding(vertical = 10.dp))
+                if (closedFolders > 0) Text(stringResource(R.string.folders_closed_n, closedFolders), color = p.red, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onFolders).padding(vertical = 10.dp))
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.language), color = p.red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Choice(stringResource(R.string.lang_system), language.isEmpty()) { if (language.isNotEmpty()) onLanguage("") }

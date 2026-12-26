@@ -10,11 +10,22 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.ruf790.artcore.mobile.widget.squareViews
+import com.ruf790.artcore.mobile.widget.wideViews
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -253,6 +264,54 @@ class ScreenshotTest {
             covers, { 754.0 }, none, {}, {}, {})
     }
 
+    private val mixMarks = listOf(420.0 to "Neophyte – Braincracking", 1180.0 to "Rotterdam Terror Corps – God Is a Gabber",
+        1960.0 to "Ruffneck – Everybody", 2870.0 to "").mapIndexed { i, (pos, name) ->
+        Bookmark(32, "content://test/32", "Early Hardcore Mix 1995", "DJ Ruffneck", pos, 1000L + i, name)
+    }
+
+    private fun mix(dark: Boolean, ru: Boolean) = shoot("mix_marks", dark, ru) {
+        val m = model(loose[1], mutilate[0], 10, "MP3 · 44.1 kHz")
+        NowPlayingScreen(m.copy(bookmarks = mixMarks, wave = 32L to FloatArray(160) { 0.35f + 0.6f * kotlin.math.abs(kotlin.math.sin(it * 0.37f)) }),
+            covers, { 1300.0 }, none, {}, {}, {})
+    }
+
+    private fun marksList(dark: Boolean, ru: Boolean) = shoot("mix_marks_list", dark, ru) {
+        TracksScreen(model(loose[1], mutilate[0], 10, ""), covers, { 1300.0 }, none, 0, {}, "", {})
+        com.ruf790.artcore.mobile.ui.MarksDialog(mixMarks, mixMarks[1], {}, {}, {}, {}, {})
+    }
+
+    private fun folders(dark: Boolean, ru: Boolean) = shoot("folders", dark, ru) {
+        TracksScreen(model(mutilate[1], mutilate[2], 2, ""), covers, { 114.0 }, none, 0, {}, "", {})
+        com.ruf790.artcore.mobile.ui.FoldersDialog(listOf("Music", "Download/Hardcore"), "", {}, {})
+    }
+
+    /** The real RemoteViews of the widgets in the sizes of a home screen. */
+    private fun widgets(ru: Boolean) = shoot("widgets", false, ru) {
+        val ctx = LocalContext.current
+        val art = covers.get(mutilate[1], 512)!!.asAndroidBitmap()
+        val song = PlayerState(Status.PLAY, 0, mutilate[1])
+        val air = PlayerState(Status.PAUSE, 0, radio[0], onAir = "Angerfist - Raise Your Fist")
+        val none = PlayerState()
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF6B7A8F))
+            .padding(top = 60.dp, start = 16.dp, end = 16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
+            listOf(song to art, air to null, none to null).forEach { (st, c) ->
+                AndroidView({ wideViews(ctx, st, c).apply(ctx, android.widget.FrameLayout(ctx)) },
+                    androidx.compose.ui.Modifier.fillMaxWidth().height(68.dp))
+            }
+            androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
+                listOf(song to art, air to null).forEach { (st, c) ->
+                    AndroidView({ squareViews(ctx, st, c).apply(ctx, android.widget.FrameLayout(ctx)) },
+                        androidx.compose.ui.Modifier.size(168.dp))
+                }
+            }
+        }
+    }
+
+    @Test fun mixLightRu() = mix(false, true)
+    @Test fun mixDarkRu() = mix(true, true)
+    @Test fun marksListLightRu() = marksList(false, true)
+    @Test fun foldersLightRu() = folders(false, true)
+    @Test fun widgetsRu() = widgets(true)
     @Test fun abLightRu() = abNow(false, true)
     @Test fun recLightRu() = recording(false, true)
     @Test fun techLightRu() = techList(false, true)

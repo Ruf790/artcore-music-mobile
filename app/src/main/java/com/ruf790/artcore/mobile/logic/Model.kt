@@ -78,7 +78,9 @@ data class PlayerState(
     val abB: Double = -1.0,
 )
 
-data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long)
+/** A mark in a track; [name] — what is there ("Angerfist – Riot"), may be empty. */
+data class Bookmark(val trackId: Long, val uri: String, val title: String, val artist: String, val pos: Double, val at: Long,
+                    val name: String = "")
 
 fun fmtTime(seconds: Double): String {
     val s = if (seconds.isNaN() || seconds < 0) 0L else seconds.toLong()

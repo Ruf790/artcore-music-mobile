@@ -62,6 +62,7 @@ class PlaybackService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var session: MediaSession
     private var foreground = false
+    private var lastStart = 0                 // the id of the last start that came to onStartCommand
     private var shownKey = ""
     private var art: Bitmap? = null
     private var artKey = ""
@@ -108,13 +109,18 @@ class PlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
+        running = true
         val e = app.engine
+        // a widget's button starts it as a foreground service: Android wants startForeground after every such start
+        if (intent?.action != null) goForeground(build(e.state.value, art))
         when (intent?.action) {
             ACTION_PREV -> e.prev()
             ACTION_TOGGLE -> e.playPause()
             ACTION_STOP -> e.stop()
             ACTION_NEXT -> e.next()
         }
+        settle(e.state.value)
         return START_NOT_STICKY
     }
 
@@ -134,6 +140,23 @@ class PlaybackService : Service() {
         session.isActive = false
         session.release()
         super.onDestroy()
+    }
+
+    /** Nothing plays: no longer in the foreground; stopped or no track — the service ends. */
+    private fun settle(st: PlayerState) {
+        if (st.track == null || st.status == Status.STOP) {
+            releaseWifi()
+            if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+            foreground = false
+            getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
+            // only if no newer start (a button of a widget) is on its way
+            if (lastStart != 0 && stopSelfResult(lastStart)) running = false
+            return
+        }
+        if (st.status != Status.PLAY && foreground) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+            foreground = false
+        }
     }
 
     private fun releaseWifi() {
@@ -177,11 +200,7 @@ class PlaybackService : Service() {
     private suspend fun update(st: PlayerState) {
         val t = st.track
         if (t == null || st.status == Status.STOP) {
-            releaseWifi()
-            if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
-            foreground = false
-            getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
-            stopSelf()
+            settle(st)
             return
         }
         val img = cover(t)
@@ -215,10 +234,7 @@ class PlaybackService : Service() {
         if (playing && !foreground) {
             goForeground(n)
         } else {
-            if (!playing && foreground) {
-                stopForeground(STOP_FOREGROUND_DETACH)
-                foreground = false
-            }
+            settle(st)
             getSystemService(NotificationManager::class.java).notify(NOTE_ID, n)
         }
     }

@@ -82,3 +82,19 @@ fun prevRestarts(positionSec: Double): Boolean = positionSec > 3.0
 
 /** Long tracks (mixes, live sets, audiobooks) start where they were left. */
 fun remembersPosition(durationSec: Double): Boolean = durationSec >= 20 * 60
+
+/** What a swipe over the cover means. */
+enum class Swipe { NONE, NEXT, PREV, CLOSE }
+
+/** [dx], [dy] — how far the finger went, px; [side] and [down] — how far it must go. The longer way counts. */
+fun swipeOf(dx: Float, dy: Float, side: Float, down: Float): Swipe = when {
+    kotlin.math.abs(dx) >= kotlin.math.abs(dy) -> if (dx <= -side) Swipe.NEXT else if (dx >= side) Swipe.PREV else Swipe.NONE
+    dy >= down -> Swipe.CLOSE
+    else -> Swipe.NONE
+}
+
+/** The place after a jump of [by] seconds: not before the start, not past the last second. */
+fun jumpTo(position: Double, duration: Double, by: Double): Double {
+    val to = (position + by).coerceAtLeast(0.0)
+    return if (duration > 1.0) to.coerceAtMost(duration - 1.0) else to
+}
