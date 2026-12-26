@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.ruf790.artcore.mobile.R
+import com.ruf790.artcore.mobile.logic.Backup
 import com.ruf790.artcore.mobile.logic.Codec
 import com.ruf790.artcore.mobile.logic.Playlist
 import com.ruf790.artcore.mobile.logic.FAVORITES
@@ -18,6 +19,7 @@ import com.ruf790.artcore.mobile.logic.isPlaylistFile
 import com.ruf790.artcore.mobile.logic.isUrl
 import com.ruf790.artcore.mobile.logic.isVirtual
 import com.ruf790.artcore.mobile.logic.parseRemotePlaylist
+import com.ruf790.artcore.mobile.logic.relink
 import com.ruf790.artcore.mobile.logic.streamTrack
 import com.ruf790.artcore.mobile.logic.virtualTracks
 import com.ruf790.artcore.mobile.logic.Track
@@ -184,9 +186,8 @@ class Library(private val ctx: Context) {
         return Triple(id, found.size + stations.size, missing)
     }
 
-    /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */
-    fun addFolder(id: Int, tree: Uri) {
-        // read and write: write is for "Delete the file from the device"
+    /** Keep the permission for a picked folder for good; read and write: write is for "Delete the file from the device". */
+    fun keepAccess(tree: Uri) {
         try {
             ctx.contentResolver.takePersistableUriPermission(tree,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -197,6 +198,11 @@ class Library(private val ctx: Context) {
                 // still readable for this session
             }
         }
+    }
+
+    /** A folder from the system picker: keep the permission for good, read it in the background, add its files. */
+    fun addFolder(id: Int, tree: Uri) {
+        keepAccess(tree)
         runScan {
             val found = scanner.scanTree(tree, { n, folder -> _scan.value = Scan(folder, n) })
             withContext(Dispatchers.Main) {
@@ -314,11 +320,16 @@ class Library(private val ctx: Context) {
     /** The folders the app may read (the ones added), for the folder browser. */
     fun roots(): List<Pair<Uri, String>> = ctx.contentResolver.persistedUriPermissions
         .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
-        .map { p ->
-            val id = DocumentsContract.getTreeDocumentId(p.uri)
-            p.uri to id.substringAfter(':', id).ifEmpty { id }.ifEmpty { p.uri.toString() }
-        }
+        .map { p -> p.uri to folderName(p.uri) }
         .sortedBy { it.second.lowercase() }
+
+    /** "Music/Hardcore" of a picked folder. */
+    fun folderName(tree: Uri): String = try {
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        id.substringAfter(':', id).ifEmpty { id }.ifEmpty { tree.toString() }
+    } catch (e: IllegalArgumentException) {
+        tree.toString()
+    }
 
     suspend fun list(tree: Uri, docId: String): List<FsEntry> = withContext(Dispatchers.IO) { scanner.list(tree, docId) }
 
@@ -375,15 +386,60 @@ class Library(private val ctx: Context) {
             roots().flatMap { (tree, _) -> scanner.scanTree(tree, { n, f -> _scan.value = Scan(f, n) }) }
         }
         _scan.value = null
-        val byKey = fresh.groupBy { it.fileName.lowercase() + "|" + it.size }
-        val repl = HashMap<Long, Track>()
-        for (t in gone) {
-            val c = byKey[t.fileName.lowercase() + "|" + t.size] ?: continue
-            val m = if (t.cue) c.firstOrNull { it.number == t.number } else c.firstOrNull { !it.cue }
-            if (m != null) repl[t.id] = m
-        }
-        update { l -> l.map { pl -> if (pl.id != id) pl else pl.copy(tracks = pl.tracks.map { repl[it.id] ?: it }) } }
+        val repl = relink(gone, fresh)
+        replace(repl)
         return repl.size to gone.size - repl.size
+    }
+
+    /** The engine follows the moved tracks too (bookmarks, positions, the queue). */
+    var onMoved: ((Map<Long, Track>) -> Unit)? = null
+
+    /** Old track id → its new track: in every playlist, in ★ and the play counts. */
+    private fun replace(repl: Map<Long, Track>) {
+        if (repl.isEmpty()) return
+        update { l -> l.map { pl -> pl.copy(tracks = pl.tracks.map { repl[it.id] ?: it }.distinctBy { it.id }) } }
+        setStats(_stats.value.remap(repl.mapValues { it.value.id }))
+        onMoved?.invoke(repl)
+    }
+
+    // ───────────── 1.5.0: the backup ─────────────
+
+    /** Everything of a backup instead of the present playlists and stats. */
+    fun restore(b: Backup) {
+        update { b.playlists }
+        setStats(b.stats)
+    }
+
+    /**
+     * The folders of the playlists the app may not read: after a restore on another phone or a new install Android
+     * wants them picked again.
+     */
+    fun closedFolders(): List<String> {
+        val open = ctx.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toHashSet()
+        return _playlists.value.flatMap { it.folders }.distinct().filter { it !in open }
+    }
+
+    /**
+     * [folder] of the playlists was picked again as [tree]. The same place — its tracks simply play again; another
+     * one (a new phone, another card) — the files are looked for in it by name and size. Returns (found, not found).
+     */
+    suspend fun reopenFolder(folder: String, tree: Uri): Pair<Int, Int> {
+        keepAccess(tree)
+        scanJob?.join()
+        val mine = _playlists.value.flatMap { it.tracks }.filter { it.source == folder }.distinctBy { it.id }
+        if (tree.toString() == folder) return mine.size to 0
+        _scan.value = Scan("", 0)
+        val fresh = try {
+            withContext(Dispatchers.IO) { scanner.scanTree(tree, { n, f -> _scan.value = Scan(f, n) }) }
+        } finally {
+            _scan.value = null
+        }
+        val repl = relink(mine, fresh)
+        replace(repl)
+        // nothing of it is there: a wrong folder, the old one stays on the list
+        if (repl.isEmpty() && mine.isNotEmpty()) return 0 to mine.size
+        update { l -> l.map { p -> p.copy(folders = p.folders.map { if (it == folder) tree.toString() else it }.distinct()) } }
+        return repl.size to mine.size - repl.size
     }
 
     /** Read the playlist's folders again: new files are added, removed ones go, the order of the rest is kept. */

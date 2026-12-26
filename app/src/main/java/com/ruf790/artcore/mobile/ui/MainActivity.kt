@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -48,14 +49,21 @@ import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.app
 import com.ruf790.artcore.mobile.engine.Engine
 import com.ruf790.artcore.mobile.lib.Library
+import com.ruf790.artcore.mobile.logic.Backup
+import com.ruf790.artcore.mobile.logic.BackupCodec
 import com.ruf790.artcore.mobile.logic.Bookmark
 import com.ruf790.artcore.mobile.logic.EqSettings
 import com.ruf790.artcore.mobile.logic.FAVORITES
 import com.ruf790.artcore.mobile.logic.MOST_PLAYED
+import com.ruf790.artcore.mobile.logic.NewerBackupException
 import com.ruf790.artcore.mobile.logic.RECENT
 import com.ruf790.artcore.mobile.logic.isVirtual
+import com.ruf790.artcore.mobile.logic.markAt
+import com.ruf790.artcore.mobile.logic.marksOf
 import com.ruf790.artcore.mobile.logic.Track
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private enum class Page { LIBRARY, NOW, EQ, BOOKMARKS, EDIT, QUEUE, BROWSE }
@@ -66,15 +74,24 @@ class MainActivity : ComponentActivity() {
 
     private var pendingPlaylist = 0
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val again = reopening
+        reopening = null
         if (uri == null) return@registerForActivityResult
-        if (pendingPlaylist == -100) {
-            // the folder browser's ＋: only the permission (read + write), the folder shows up in the browser
-            try {
-                contentResolver.takePersistableUriPermission(uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            } catch (e: SecurityException) {
-                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e2: SecurityException) { }
+        if (again != null) {
+            // a folder of the playlists picked again after a restore
+            lifecycleScope.launch {
+                val (found, missing) = a.library.reopenFolder(again, uri)
+                a.covers.retry()
+                rootsVersion.value++
+                foldersNote.value = getString(if (found == 0 && missing > 0) R.string.folders_wrong else R.string.folders_found, found, missing)
+                if (a.library.closedFolders().isEmpty()) {
+                    foldersOpen.value = false
+                    info.value = foldersNote.value
+                }
             }
+        } else if (pendingPlaylist == -100) {
+            // the folder browser's ＋: only the permission (read + write), the folder shows up in the browser
+            a.library.keepAccess(uri)
             rootsVersion.value++
         } else {
             a.library.addFolder(pendingPlaylist, uri)
@@ -82,6 +99,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val rootsVersion = mutableStateOf(0)
+    /** The closed folder that is being picked again now. */
+    private var reopening: String? = null
+    private val foldersOpen = mutableStateOf(false)
+    private val foldersNote = mutableStateOf("")
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) a.library.addFiles(pendingPlaylist, uris)
     }
@@ -102,6 +123,54 @@ class MainActivity : ComponentActivity() {
             info.value = getString(if (ok) R.string.m3u_saved else R.string.m3u_failed)
         }
     }
+    private val saveBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val b = a.backup()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(BackupCodec.encode(b).toByteArray(Charsets.UTF_8)) } != null
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            info.value = getString(if (ok) R.string.backup_saved else R.string.backup_save_failed)
+        }
+    }
+    /** A backup that was read and waits for "Restore" in the dialog. */
+    private val toRestore = mutableStateOf<Backup?>(null)
+    private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            var error = R.string.backup_bad
+            val b = withContext(Dispatchers.IO) {
+                try {
+                    contentResolver.openInputStream(uri)?.use { BackupCodec.decode(it.readBytes().toString(Charsets.UTF_8)) }
+                } catch (e: NewerBackupException) {
+                    error = R.string.backup_newer
+                    null
+                } catch (e: Exception) {
+                    null
+                } catch (e: OutOfMemoryError) {        // some huge file that is not a backup
+                    null
+                }
+            }
+            if (b == null) info.value = getString(error) else toRestore.value = b
+        }
+    }
+
+    private fun reopen(folder: String) {
+        reopening = folder
+        // the picker opens at the old place, if this phone has it
+        val at = try {
+            val t = Uri.parse(folder)
+            DocumentsContract.buildDocumentUriUsingTree(t, DocumentsContract.getTreeDocumentId(t))
+        } catch (e: Exception) {
+            null
+        }
+        try { pickFolder.launch(at) } catch (e: Exception) { reopening = null }
+    }
+
     private val importM3u = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
@@ -147,6 +216,16 @@ class MainActivity : ComponentActivity() {
             else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        reopening = savedInstanceState?.getString("reopening")
+        foldersOpen.value = savedInstanceState?.getBoolean("folders") ?: false
+        a.restored?.let { b ->
+            a.restored = null
+            val text = getString(R.string.backup_restored, b.playlists.size, b.playlists.sumOf { it.tracks.size })
+            if (a.library.closedFolders().isEmpty()) info.value = text else {
+                foldersNote.value = text
+                foldersOpen.value = true
+            }
+        }
         handleView(intent)
         setContent {
             var dark by remember { mutableStateOf(a.store.theme == "dark") }
@@ -161,6 +240,12 @@ class MainActivity : ComponentActivity() {
                 })
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("reopening", reopening)
+        outState.putBoolean("folders", foldersOpen.value)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -313,6 +398,15 @@ class MainActivity : ComponentActivity() {
         var sorting by remember { mutableStateOf(false) }
         var speedOpen by remember { mutableStateOf(false) }
         val infoText by info
+        var marksOpen by remember { mutableStateOf(false) }
+        var newMark by remember { mutableStateOf<Pair<Track, Double>?>(null) }     // 🔖 was tapped: the track and the place
+        var renameMark by remember { mutableStateOf<Bookmark?>(null) }
+        val restoring by toRestore
+        val folders by foldersOpen
+        val note by foldersNote
+        val closed = remember(playlists, rootsVersion.value, folders, settings) { lib.closedFolders() }
+        // the place is taken at the tap: the music goes on while the name is typed
+        val mark: () -> Unit = { state.track?.let { if (!it.stream) newMark = it to e.position() } }
         val jump by pendingTabState
         LaunchedEffect(jump, playlists.size) {
             val j = jump
@@ -425,7 +519,7 @@ class MainActivity : ComponentActivity() {
             }
             when {
                 page == Page.EQ -> EqualizerScreen(eq, actions) { page = if (!wide && state.track != null) Page.NOW else Page.LIBRARY }
-                page == Page.BOOKMARKS -> BookmarksScreen(bookmarks, actions) { page = Page.LIBRARY }
+                page == Page.BOOKMARKS -> BookmarksScreen(bookmarks, actions, { renameMark = it }) { page = Page.LIBRARY }
                 page == Page.QUEUE -> QueueScreen(queue, covers, actions) { page = Page.LIBRARY }
                 page == Page.BROWSE -> FolderBrowser(roots, { t, d -> lib.list(t, d) },
                     onAdd = { t, path, picked -> lib.addPicked(realPlaylist(tab), t, path, picked); page = Page.LIBRARY },
@@ -438,16 +532,48 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(0.58f).fillMaxHeight()) {
                         NowPlayingScreen(model, covers, e::position, actions, openMenu, { page = Page.EQ }, { sleep = true },
                             compact = true, coverColors = coverColors, onSpeed = { speedOpen = true },
-                            onRecord = { if (rec != null) e.recordStop() else recAsk = true })
+                            onRecord = { if (rec != null) e.recordStop() else recAsk = true },
+                            onMarks = { marksOpen = true }, onMark = mark)
                     }
                 }
                 page == Page.NOW -> NowPlayingScreen(model, covers, e::position, actions, { page = Page.LIBRARY },
                     { page = Page.EQ }, { sleep = true }, coverColors = coverColors, onSpeed = { speedOpen = true },
-                    onRecord = { if (rec != null) e.recordStop() else recAsk = true })
+                    onRecord = { if (rec != null) e.recordStop() else recAsk = true },
+                    onMarks = { marksOpen = true }, onMark = mark)
                 else -> library(true)
             }
         }
 
+        val now = state.track
+        val marks = remember(bookmarks, now?.id) { if (now == null) emptyList() else marksOf(bookmarks, now.id) }
+        if (marksOpen && marks.isEmpty()) marksOpen = false
+        if (marksOpen && newMark == null && renameMark == null) {
+            MarksDialog(marks, markAt(marks, e.position()), onSeek = { e.seek(it.pos); marksOpen = false },
+                onRename = { renameMark = it }, onDelete = { e.deleteBookmark(it) }, onAdd = mark, onDismiss = { marksOpen = false })
+        }
+        newMark?.let { (t, pos) ->
+            NameDialog(stringResource(R.string.mark_at, com.ruf790.artcore.mobile.logic.fmtTime(pos)), "",
+                onOk = { e.addBookmark(t, pos, it); newMark = null }, onDismiss = { newMark = null },
+                hint = stringResource(R.string.mark_name), mayBeEmpty = true)
+        }
+        renameMark?.let { b ->
+            NameDialog(stringResource(R.string.mark_at, com.ruf790.artcore.mobile.logic.fmtTime(b.pos)), b.name,
+                onOk = { e.renameBookmark(b, it); renameMark = null }, onDismiss = { renameMark = null },
+                hint = stringResource(R.string.mark_name), mayBeEmpty = true)
+        }
+        restoring?.let { b ->
+            val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                .format(java.util.Date(b.created))
+            ConfirmDialog(stringResource(R.string.backup_restore_q, date, b.playlists.size, b.playlists.sumOf { it.tracks.size }),
+                stringResource(R.string.backup_restore_yes), onYes = {
+                    toRestore.value = null
+                    if (a.restore(b)) recreate() else info.value = getString(R.string.backup_busy)
+                }, onDismiss = { toRestore.value = null })
+        }
+        if (folders && closed.isNotEmpty() && scan == null) {
+            FoldersDialog(closed.map { lib.folderName(Uri.parse(it)) }, note, onPick = { reopen(closed[it]) },
+                onDismiss = { foldersOpen.value = false })
+        }
         if (about) AboutDialog { about = false }
         if (recAsk) {
             RecordDialog(state.track?.title ?: "", onStart = { per -> recAsk = false; e.recordStart(per) }, onDismiss = { recAsk = false })
@@ -550,6 +676,18 @@ class MainActivity : ComponentActivity() {
                 waveform = a.store.waveform, onWaveform = { a.store.waveform = it; e.waveSettingChanged() },
                 techLine = techLine, onTechLine = { techLine = it; a.store.techLine = it },
                 crossfade = a.store.crossfade, onCrossfade = { a.store.crossfade = it },
+                onBackup = {
+                    settings = false
+                    try {
+                        saveBackup.launch("ArtCore Music " + java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(java.util.Date()) + ".json")
+                    } catch (e: Exception) { }
+                },
+                onRestore = {
+                    settings = false
+                    try { openBackup.launch(arrayOf("application/json", "application/octet-stream", "text/*")) } catch (e: Exception) { }
+                },
+                closedFolders = closed.size,
+                onFolders = { settings = false; foldersNote.value = ""; foldersOpen.value = true },
             )
         }
     }
@@ -574,7 +712,9 @@ private class EngineActions(private val e: Engine, private val lib: Library) : A
     override fun playNext(t: Track) = e.playNext(t)
     override fun remove(playlist: Int, track: Long) = lib.remove(playlist, track)
     override fun addTo(playlist: Int, t: Track) = lib.add(playlist, listOf(t))
-    override fun addBookmark() = e.addBookmark()
+    override fun prevTrack() = e.prev(always = true)
+    override fun addBookmark(t: Track, pos: Double, name: String) = e.addBookmark(t, pos, name)
+    override fun renameBookmark(b: Bookmark, name: String) = e.renameBookmark(b, name)
     override fun playBookmark(b: Bookmark) = e.playBookmark(b)
     override fun deleteBookmark(b: Bookmark) = e.deleteBookmark(b)
     override fun setEq(s: EqSettings) = e.setEq(s)

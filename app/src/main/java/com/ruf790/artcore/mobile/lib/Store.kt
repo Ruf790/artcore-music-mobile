@@ -118,6 +118,28 @@ class Store(context: Context) {
         get() = Codec.bookmarks(str("bookmarks", "[]"))
         set(v) = put("bookmarks", Codec.bookmarks(v))
 
+    // ---- the backup file ---------------------------------------------------------------------------------------
+
+    /** Every setting as it is kept (the backup takes only the ones it knows). */
+    fun exportAll(): Map<String, Any> = sp.all.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
+
+    /** The settings from a backup instead of the present ones. */
+    fun importAll(values: Map<String, Any>) {
+        val asked = askedNotifications
+        val e = sp.edit().clear().putBoolean("asked_notifications", asked)
+        for ((k, v) in values) {
+            when (v) {
+                is String -> e.putString(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Set<*> -> e.putStringSet(k, v.map { it.toString() }.toSet())
+            }
+        }
+        e.apply()
+    }
+
     /** Where long tracks were left (the 200 most recent). */
     var positions: Map<Long, Double>
         get() = Codec.positions(str("positions", "{}"))

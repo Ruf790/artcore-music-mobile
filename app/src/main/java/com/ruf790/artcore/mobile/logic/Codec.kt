@@ -55,7 +55,7 @@ object Codec {
     fun bookmarks(list: List<Bookmark>): String = JSONArray().apply {
         list.forEach {
             put(JSONObject().put("id", it.trackId).put("uri", it.uri).put("title", it.title).put("artist", it.artist)
-                .put("pos", it.pos).put("at", it.at))
+                .put("pos", it.pos).put("at", it.at).apply { if (it.name.isNotEmpty()) put("name", it.name) })
         }
     }.toString()
 
@@ -64,7 +64,7 @@ object Codec {
         (0 until a.length()).map {
             val o = a.getJSONObject(it)
             Bookmark(o.getLong("id"), o.getString("uri"), o.optString("title"), o.optString("artist"),
-                o.optDouble("pos", 0.0), o.optLong("at"))
+                o.optDouble("pos", 0.0), o.optLong("at"), o.optString("name"))
         }
     } catch (e: Exception) {
         emptyList()

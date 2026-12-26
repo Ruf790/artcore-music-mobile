@@ -124,6 +124,8 @@ jobs:
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -e class com.ruf790.artcore.mobile.ScreenshotTest com.ruf790.artcore.mobile.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.txt
             grep -q "^OK (" instrument.txt
+            adb shell am instrument -w -e class com.ruf790.artcore.mobile.BehaviourTest com.ruf790.artcore.mobile.test/androidx.test.runner.AndroidJUnitRunner | tee behaviour.txt
+            grep -q "^OK (" behaviour.txt
             mkdir -p screens
             adb exec-out run-as com.ruf790.artcore.mobile tar cf - files/screens > screens/screens.tar
             tar xf screens/screens.tar -C screens && rm screens/screens.tar && ls -la screens/files/screens
@@ -135,6 +137,7 @@ jobs:
           path: |
             screens/files/screens/*.png
             instrument.txt
+            behaviour.txt
           if-no-files-found: warn
 
       # artifacts are behind a sign-in; the PNGs on a branch can be opened right on GitHub

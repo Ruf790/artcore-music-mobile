@@ -17,6 +17,18 @@ data class Stats(val favorites: List<Long> = emptyList(), val plays: Map<Long, P
         return copy(plays = plays + (id to PlayStat((old?.count ?: 0) + 1, now)))
     }
 
+    /** Moved files: the ★ and the plays go over to the new ids. */
+    fun remap(ids: Map<Long, Long>): Stats {
+        if (ids.isEmpty()) return this
+        val p = HashMap<Long, PlayStat>()
+        for ((k, v) in plays) {
+            val n = ids[k] ?: k
+            val old = p[n]
+            p[n] = if (old == null) v else PlayStat(old.count + v.count, maxOf(old.last, v.last))
+        }
+        return Stats(favorites.map { ids[it] ?: it }.distinct(), p)
+    }
+
     fun forget(id: Long): Stats = copy(plays = plays - id)
 
     fun clearHistory(): Stats = copy(plays = emptyMap())

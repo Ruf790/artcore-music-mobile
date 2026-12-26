@@ -57,7 +57,13 @@ class CoverLoader(private val ctx: Context) {
         return null
     }
 
-    /** Blocking, for the notification. */
+    /** Folders were opened to the app again: the pictures that could not be read may be there now. */
+    fun retry() {
+        synchronized(this) { missing.clear() }
+        _version.value++
+    }
+
+    /** Blocking, for the notification and the widgets. */
     fun load(t: Track, size: Int): Bitmap? {
         if (t.art.isEmpty()) return null
         val s = if (size <= 160) 128 else 512

@@ -73,6 +73,7 @@ import com.ruf790.artcore.mobile.logic.PlayerState
 import com.ruf790.artcore.mobile.logic.Playlist
 import com.ruf790.artcore.mobile.logic.Stats
 import com.ruf790.artcore.mobile.logic.Track
+import com.ruf790.artcore.mobile.logic.snapToMark
 
 /** What the screens show (from the engine and the library, or made up in the screenshot test). */
 data class UiModel(
@@ -103,7 +104,9 @@ interface Actions {
     fun playNext(t: Track) {}
     fun remove(playlist: Int, track: Long) {}
     fun addTo(playlist: Int, t: Track) {}
-    fun addBookmark() {}
+    fun prevTrack() {}
+    fun addBookmark(t: Track, pos: Double, name: String) {}
+    fun renameBookmark(b: Bookmark, name: String) {}
     fun playBookmark(b: Bookmark) {}
     fun deleteBookmark(b: Bookmark) {}
     fun setEq(s: EqSettings) {}
@@ -277,8 +280,9 @@ fun Equalizer(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
  */
 @Composable
 fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit, modifier: Modifier = Modifier,
-            abA: Float = -1f, abB: Float = -1f) {
+            abA: Float = -1f, abB: Float = -1f, marks: List<Float> = emptyList()) {
     val p = LocalPalette.current
+    val marked by rememberUpdatedState(marks)
     var width by remember { mutableFloatStateOf(1f) }
     var dragging by remember { mutableFloatStateOf(-1f) }
     val drag by rememberUpdatedState(onDrag)
@@ -289,7 +293,7 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
             .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
-                detectTapGestures { o -> seek((o.x / width).coerceIn(0f, 1f)) }
+                detectTapGestures { o -> seek(snapToMark((o.x / width).coerceIn(0f, 1f), marked, 10.dp.toPx() / width)) }
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
@@ -311,6 +315,7 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
         val x = x0 + (x1 - x0) * f
         drawRoundRect(p.line, Offset(x0, y - h / 2), Size(x1 - x0, h), CornerRadius(h / 2))
         drawAb(abA, abB, x0, x1, p.red)
+        drawMarks(marks, x0, x1, p.text, p.bg)
         if (enabled || f > 0f) {
             drawRoundRect(p.red, Offset(x0, y - h / 2), Size(x - x0, h), CornerRadius(h / 2))
             drawCircle(p.red, if (dragging >= 0f) r * 1.25f else r, Offset(x, y))
@@ -324,8 +329,9 @@ fun SeekBar(fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: 
  */
 @Composable
 fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float) -> Unit, onSeek: (Float) -> Unit,
-            modifier: Modifier = Modifier, abA: Float = -1f, abB: Float = -1f) {
+            modifier: Modifier = Modifier, abA: Float = -1f, abB: Float = -1f, marks: List<Float> = emptyList()) {
     val p = LocalPalette.current
+    val marked by rememberUpdatedState(marks)
     var width by remember { mutableFloatStateOf(1f) }
     var dragging by remember { mutableFloatStateOf(-1f) }
     val drag by rememberUpdatedState(onDrag)
@@ -337,7 +343,7 @@ fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float)
             .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
-                detectTapGestures { o -> seek((o.x / width).coerceIn(0f, 1f)) }
+                detectTapGestures { o -> seek(snapToMark((o.x / width).coerceIn(0f, 1f), marked, 10.dp.toPx() / width)) }
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
@@ -365,6 +371,25 @@ fun WaveBar(bars: FloatArray, fraction: Float, enabled: Boolean, onDrag: (Float)
         // the place: a thin line while dragging
         if (dragging >= 0f) drawRect(p.red, Offset(playedX - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
         drawAb(abA, abB, 0f, size.width, p.red)
+        drawMarks(marks, 0f, size.width, p.text, p.bg)
+    }
+}
+
+/** The marks on a bar: a thin line with a small flag on top. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMarks(marks: List<Float>, x0: Float, x1: Float, color: Color, bg: Color) {
+    val w = 2.dp.toPx()
+    val f = 7.dp.toPx()
+    for (m in marks) {
+        val x = x0 + (x1 - x0) * m.coerceIn(0f, 1f)
+        val dir = if (x + f > size.width) -1f else 1f        // the last ones: the flag to the left
+        drawRect(bg, Offset(x - w, 0f), Size(w * 2, size.height))
+        drawRect(color, Offset(x - w / 2, 0f), Size(w, size.height))
+        drawPath(androidx.compose.ui.graphics.Path().apply {
+            moveTo(x, 0f)
+            lineTo(x + dir * f, f * 0.55f)
+            lineTo(x, f * 1.1f)
+            close()
+        }, color)
     }
 }
 

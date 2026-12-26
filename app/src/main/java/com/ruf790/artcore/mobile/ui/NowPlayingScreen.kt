@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -48,6 +49,9 @@ import androidx.compose.ui.unit.sp
 import com.ruf790.artcore.mobile.R
 import com.ruf790.artcore.mobile.logic.Status
 import com.ruf790.artcore.mobile.logic.fmtTime
+import com.ruf790.artcore.mobile.logic.jumpTo
+import com.ruf790.artcore.mobile.logic.markAt
+import com.ruf790.artcore.mobile.logic.marksOf
 import com.ruf790.artcore.mobile.logic.subtitle
 import kotlinx.coroutines.delay
 
@@ -65,6 +69,8 @@ fun NowPlayingScreen(
     coverColors: Boolean = false,
     onSpeed: () -> Unit = {},
     onRecord: () -> Unit = {},
+    onMarks: () -> Unit = {},
+    onMark: () -> Unit = {},
 ) {
     val base = LocalPalette.current
     val track = model.state.track
@@ -81,7 +87,7 @@ fun NowPlayingScreen(
         coverBg = lerp(base.coverBg, red, tint * 1.4f),
     )
     CompositionLocalProvider(LocalPalette provides tinted) {
-        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact, onSpeed, onRecord)
+        NowPlayingBody(model, covers, position, actions, onMenu, onEq, onSleep, compact, onSpeed, onRecord, onMarks, onMark)
     }
 }
 
@@ -97,9 +103,12 @@ private fun NowPlayingBody(
     compact: Boolean,
     onSpeed: () -> Unit,
     onRecord: () -> Unit,
+    onMarks: () -> Unit,
+    onMark: () -> Unit,
 ) {
     val p = LocalPalette.current
     val st = model.state
+    val pull = remember { PlayerPull() }
     val t = st.track
     val pos by produceState(position(), st) {
         while (true) {
@@ -107,13 +116,21 @@ private fun NowPlayingBody(
             delay(250)
         }
     }
-    Column(Modifier.fillMaxSize().background(p.bg)) {
+    val marks = remember(model.bookmarks, t?.id) { if (t == null || t.stream) emptyList() else marksOf(model.bookmarks, t.id) }
+    Column(Modifier.fillMaxSize().background(p.bg).graphicsLayer { translationY = pull.y.value }) {
         StatusBarStrip()
         RedHeader(stringResource(R.string.now_playing), if (compact) null else onMenu, back = !compact) {
             HeaderIcon(R.drawable.ic_eq, stringResource(R.string.equalizer), onClick = onEq)
             HeaderIcon(R.drawable.ic_timer, stringResource(R.string.sleep_timer), onClick = onSleep)
         }
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // the title and the cover take the gestures: a swipe, a double tap
+            Column(Modifier.weight(1f).fillMaxWidth().playerGestures(pull,
+                onNext = if (t != null && st.next != null) ({ actions.next() }) else null,
+                onPrev = if (t != null && st.count > 1) ({ actions.prevTrack() }) else null,
+                onJump = if (t != null && !t.stream && st.duration > 0) ({ s -> actions.seek(jumpTo(position(), st.duration, s * 10.0)) }) else null,
+                onClose = if (compact) null else onMenu),
+                horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(18.dp))
             val title = when {
                 t == null -> stringResource(R.string.nothing_playing)
@@ -129,7 +146,10 @@ private fun NowPlayingBody(
             // the cover on a light grey card, the format in its corner
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val side = if (maxWidth < maxHeight) maxWidth else maxHeight
-                Box(Modifier.size(side).clip(RoundedCornerShape(18.dp)).background(p.coverBg), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(side).graphicsLayer {
+                    translationX = pull.x.value
+                    alpha = 1f - 0.6f * (kotlin.math.abs(pull.x.value) / pull.width).coerceIn(0f, 1f)
+                }.clip(RoundedCornerShape(18.dp)).background(p.coverBg), contentAlignment = Alignment.Center) {
                     val img = t?.let { if (it.stream) null else covers.get(it, 512) }
                     CoverBox(img, Modifier.fillMaxSize().padding(14.dp), corner = 10.dp, stream = t?.stream == true,
                         live = t?.stream == true && st.status == Status.PLAY)
@@ -145,7 +165,9 @@ private fun NowPlayingBody(
                                 .clip(RoundedCornerShape(6.dp)).background(p.red.copy(alpha = 0.85f))
                                 .clickable(onClick = onEq).padding(horizontal = 8.dp, vertical = 3.dp))
                     }
+                    JumpBadge(pull, stringResource(R.string.jump_on), stringResource(R.string.jump_back))
                 }
+            }
             }
             Spacer(Modifier.height(10.dp))
             // playlist · 2 / 248 · sleep in 23 min · bookmark
@@ -166,7 +188,7 @@ private fun NowPlayingBody(
                 } else {
                     AbChip(st.abA, st.abB, enabled = t != null && st.duration > 0) { actions.abTap() }
                     RoundButton(R.drawable.ic_bookmark, stringResource(R.string.add_bookmark), 36.dp, Color.Transparent,
-                        p.text2, 20.dp) { actions.addBookmark() }
+                        p.text2, 20.dp) { onMark() }
                 }
                 if (t != null) {
                     val fav = t.id in model.stats.favorites
@@ -175,16 +197,19 @@ private fun NowPlayingBody(
                         if (fav) p.red else p.text2, 22.dp) { actions.toggleFavorite(t) }
                 }
             }
+            // the marks of a mix: what plays now by them; a tap — the list
+            if (marks.isNotEmpty()) MarkLine(markAt(marks, pos), marks.size, onMarks)
             Spacer(Modifier.height(2.dp))
 
             var drag by remember { mutableStateOf<Float?>(null) }
             val dur = st.duration
             val shown = drag ?: if (dur > 0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
+            val markX = if (dur > 0) marks.map { (it.pos / dur).toFloat().coerceIn(0f, 1f) } else emptyList()
             val bars = model.wave?.takeIf { w -> t != null && w.first == t.id }?.second
             if (bars != null) {
                 WaveBar(bars, shown, t != null && dur > 0, onDrag = { drag = it }, onSeek = { actions.seek(it * dur); drag = null },
                     abA = if (dur > 0 && st.abA >= 0) (st.abA / dur).toFloat() else -1f,
-                    abB = if (dur > 0 && st.abB >= 0) (st.abB / dur).toFloat() else -1f)
+                    abB = if (dur > 0 && st.abB >= 0) (st.abB / dur).toFloat() else -1f, marks = markX)
             } else {
                 SeekBar(
                     fraction = shown,
@@ -193,6 +218,7 @@ private fun NowPlayingBody(
                     onSeek = { actions.seek(it * dur); drag = null },
                     abA = if (dur > 0 && st.abA >= 0) (st.abA / dur).toFloat() else -1f,
                     abB = if (dur > 0 && st.abB >= 0) (st.abB / dur).toFloat() else -1f,
+                    marks = markX,
                 )
             }
             Row(Modifier.fillMaxWidth()) {
@@ -239,6 +265,23 @@ private fun NowPlayingBody(
             Text(nextLine.ifEmpty { " " }, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.bg2))
+    }
+}
+
+/** "🔖 12:40 Angerfist – Riot  3 ›": the mark the position is in, how many there are. */
+@Composable
+private fun MarkLine(now: com.ruf790.artcore.mobile.logic.Bookmark?, count: Int, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp).clip(RoundedCornerShape(10.dp)).background(p.red.copy(alpha = 0.10f))
+        .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_bookmark), null, tint = p.red, modifier = Modifier.size(16.dp))
+        Text(when {
+            now == null -> stringResource(R.string.marks)
+            now.name.isEmpty() -> fmtTime(now.pos)
+            else -> fmtTime(now.pos) + "  " + now.name
+        }, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+        Text("$count ›", color = p.text2, fontSize = 13.sp)
     }
 }
 

@@ -298,9 +298,10 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
 
     fun next() = advance(auto = false)
 
-    fun prev() {
+    /** ⏮: from the start of the track, or (in its first seconds, or [always]: a swipe) the track before. */
+    fun prev(always: Boolean = false) {
         if (_state.value.track == null) return
-        if (prevRestarts(position())) {
+        if (!always && prevRestarts(position())) {
             seek(0.0)
             return
         }
@@ -433,10 +434,15 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
 
     // ---- bookmarks ------------------------------------------------------------------------------------------
 
-    fun addBookmark() {
-        val t = _state.value.track ?: return
-        val b = Bookmark(t.id, t.uri, t.title, t.artist, position(), System.currentTimeMillis())
+    /** A mark in [t] (what played when 🔖 was tapped) at [pos]. */
+    fun addBookmark(t: Track, pos: Double, name: String) {
+        val b = Bookmark(t.id, t.uri, t.title, t.artist, pos, System.currentTimeMillis(), name.trim())
         _bookmarks.value = listOf(b) + _bookmarks.value
+        store.bookmarks = _bookmarks.value
+    }
+
+    fun renameBookmark(b: Bookmark, name: String) {
+        _bookmarks.value = _bookmarks.value.map { if (it == b) it.copy(name = name.trim()) else it }
         store.bookmarks = _bookmarks.value
     }
 
@@ -472,6 +478,46 @@ class Engine(private val ctx: Context, private val store: Store, private val lib
             index = i + 1, count = tracks.size, format = formatLine(t.ext, t.size, t.duration, 0, 0))
         refreshNext()
         loadWave(t)
+    }
+
+    /** The settings, the playlists and the bookmarks came from a backup: start anew from them, paused. */
+    fun reload() {
+        tracks = emptyList()
+        queue = Queue(0, store.shuffle, 0)
+        cur = -1
+        upNext.clear()
+        _queue.value = emptyList()
+        pendingStart = 0.0
+        waveJob?.cancel()
+        _wave.value = null
+        positions = store.positions.toMutableMap()
+        _bookmarks.value = store.bookmarks
+        _eq.value = store.eq
+        _state.value = PlayerState(shuffle = store.shuffle, repeat = store.repeat, speed = store.speed)
+        audioSettingsChanged()
+        restore()
+    }
+
+    /** Files found in a new place (old track id → the track): the queue, the bookmarks and the positions follow. */
+    fun moved(m: Map<Long, Track>) {
+        tracks = tracks.map { m[it.id] ?: it }
+        if (upNext.any { it.id in m }) {
+            val q = upNext.map { m[it.id] ?: it }
+            upNext.clear()
+            upNext.addAll(q)
+            _queue.value = q
+        }
+        _bookmarks.value = _bookmarks.value.map { b -> m[b.trackId]?.let { b.copy(trackId = it.id, uri = it.uri) } ?: b }
+        store.bookmarks = _bookmarks.value
+        positions = positions.entries.associateTo(LinkedHashMap()) { (k, v) -> (m[k]?.id ?: k) to v }
+        store.positions = positions
+        val t = _state.value.track
+        if (t != null && !loaded) m[t.id]?.let { n ->
+            _state.value = _state.value.copy(track = n)
+            store.saveLast(_state.value.playlist, n.id, pendingStart)
+            loadWave(n)
+        }
+        refreshNext()
     }
 
     // ---- inside ---------------------------------------------------------------------------------------------
