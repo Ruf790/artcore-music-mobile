@@ -115,9 +115,11 @@ class BehaviourTest {
             until("plays from where it was") { e.state.value.status == Status.PLAY && PlaybackService.running && e.position() > 29.0 }
             press(PlaybackService.ACTION_NEXT)
             until("next") { e.state.value.track?.id == two.id && e.state.value.status == Status.PLAY && e.position() > 0.5 }
+            ins.runOnMainSync { e.seek(50.0) }
+            until("seek") { e.position() > 49.0 }
             press(PlaybackService.ACTION_TOGGLE)
             until("pause") { e.state.value.status == Status.PAUSE }
-            press(PlaybackService.ACTION_PREV)
+            press(PlaybackService.ACTION_PREV)           // paused, past 3 s: the start of the same track, still paused
             Thread.sleep(6000)           // Android ends an app that did not call startForeground by now
             press(PlaybackService.ACTION_TOGGLE)
             until("plays again") { e.state.value.status == Status.PLAY }
