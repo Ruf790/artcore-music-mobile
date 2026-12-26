@@ -19,6 +19,7 @@ import com.ruf790.artcore.mobile.logic.Playlist
 import com.ruf790.artcore.mobile.logic.Stats
 import com.ruf790.artcore.mobile.logic.Status
 import com.ruf790.artcore.mobile.logic.Track
+import com.ruf790.artcore.mobile.service.PlaybackService
 import com.ruf790.artcore.mobile.ui.Actions
 import com.ruf790.artcore.mobile.ui.ArtTheme
 import com.ruf790.artcore.mobile.ui.Covers
@@ -65,6 +66,79 @@ class BehaviourTest {
         cover.performTouchInput { swipeDown(startY = top, endY = bottom + 500f) }
         rule.waitForIdle()
         assertEquals(listOf("next", "prev", "seek 110", "seek 90", "close"), log)
+    }
+
+    /** Two minutes of a quiet tone. */
+    private fun wav(name: String): Track {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val rate = 8000
+        val n = rate * 120
+        val f = java.io.File(ctx.filesDir, name)
+        val b = java.nio.ByteBuffer.allocate(44 + n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + n * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(n * 2)
+        for (i in 0 until n) b.putShort((Math.sin(i * 0.3) * 2000).toInt().toShort())
+        f.writeBytes(b.array())
+        val uri = android.net.Uri.fromFile(f).toString()
+        return Track(com.ruf790.artcore.mobile.logic.trackId(uri), uri, name, "Test", duration = 120.0, ext = "wav", size = f.length())
+    }
+
+    /** What the buttons of the widgets do: foreground starts of the service, also when nothing runs yet. */
+    @Test fun widgetButtons() {
+        val ins = InstrumentationRegistry.getInstrumentation()
+        val app = ins.targetContext.app
+        val e = app.engine
+        val before = app.backup()
+        val one = wav("one.wav")
+        val two = wav("two.wav")
+        fun press(action: String) = app.startForegroundService(
+            android.content.Intent(app, PlaybackService::class.java).setAction(action))
+        fun until(what: String, ok: () -> Boolean) {
+            for (i in 0 until 100) {
+                var r = false
+                ins.runOnMainSync { r = ok() }
+                if (r) return
+                Thread.sleep(100)
+            }
+            throw AssertionError("$what: ${e.state.value}, service ${PlaybackService.running}")
+        }
+        try {
+            ins.runOnMainSync {
+                app.library.restore(before.copy(playlists = listOf(Playlist(0, "W", listOf(one, two))), stats = Stats()))
+                app.store.tab = 0
+                app.store.saveLast(0, one.id, 30.0)
+                e.stop()
+                e.reload()
+            }
+            assertEquals(Status.PAUSE, e.state.value.status)              // as after the phone was off
+            press(PlaybackService.ACTION_TOGGLE)
+            until("plays from where it was") { e.state.value.status == Status.PLAY && PlaybackService.running && e.position() > 29.0 }
+            press(PlaybackService.ACTION_NEXT)
+            until("next") { e.state.value.track?.id == two.id && e.state.value.status == Status.PLAY && e.position() > 0.5 }
+            press(PlaybackService.ACTION_TOGGLE)
+            until("pause") { e.state.value.status == Status.PAUSE }
+            press(PlaybackService.ACTION_PREV)
+            Thread.sleep(6000)           // Android ends an app that did not call startForeground by now
+            press(PlaybackService.ACTION_TOGGLE)
+            until("plays again") { e.state.value.status == Status.PLAY }
+            press(PlaybackService.ACTION_STOP)
+            until("stopped, the service ended") { e.state.value.status == Status.STOP && !PlaybackService.running }
+            press(PlaybackService.ACTION_TOGGLE)
+            until("plays after a stop") { e.state.value.status == Status.PLAY && PlaybackService.running }
+            // nothing to play at all
+            ins.runOnMainSync {
+                app.restore(before.copy(playlists = listOf(Playlist(0, "Empty")), settings = emptyMap()))
+            }
+            until("the service ended") { !PlaybackService.running }
+            press(PlaybackService.ACTION_TOGGLE)
+            Thread.sleep(6000)
+            until("still nothing, no service") { e.state.value.track == null && !PlaybackService.running }
+        } finally {
+            ins.runOnMainSync {
+                app.restore(before)
+                app.restored = null
+            }
+        }
     }
 
     @Test fun restoreBackup() {
